@@ -31,13 +31,14 @@ export async function runObserverCycle(ctx: ObserverContext) {
     return { insights: [], lastProcessedEventId: ctx.lastProcessedEventId };
   }
 
-  // 2. Call Opus 4.6 for analysis
+  // 2. Call Opus 5.5 for analysis
   const elapsed = Math.floor((Date.now() - ctx.sessionStartTime.getTime()) / 1000);
 
   let responseText = '';
   const stream = anthropic.messages.stream({
-    model: 'claude-opus-4-6',
-    max_tokens: 2000,
+    model: 'claude-opus-5-5',
+    max_tokens: 16000,
+    output_config: { effort: 'low' },
     system: OBSERVER_SYSTEM_PROMPT(
       ctx.challengeDescription,
       ctx.expectedBugs,

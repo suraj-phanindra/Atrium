@@ -47,8 +47,9 @@ Return ONLY a JSON array.`;
 
   try {
     const response = await anthropic.messages.create({
-      model: 'claude-opus-4-6',
-      max_tokens: 1000,
+      model: 'claude-opus-5-5',
+      max_tokens: 8000,
+      output_config: { effort: 'low' },
       messages: [{ role: 'user', content: prompt }],
     });
 

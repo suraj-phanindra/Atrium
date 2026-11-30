@@ -5,7 +5,7 @@ export async function createInterviewSandbox(
   challengeReadme: string
 ): Promise<{ sandboxId: string; sandbox: Sandbox }> {
   const sandbox = await Sandbox.create('base', {
-    envs: { ANTHROPIC_API_KEY: process.env.CANDIDATE_ANTHROPIC_KEY! },
+    envs: { ANTHROPIC_API_KEY: process.env.CANDIDATE_ANTHROPIC_KEY!, ANTHROPIC_MODEL: 'claude-opus-5-5' },
     timeoutMs: 60 * 60 * 1000,
   });
 
