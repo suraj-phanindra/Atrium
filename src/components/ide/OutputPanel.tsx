@@ -1,33 +1,35 @@
 'use client';
 
 import { useState, useCallback, useImperativeHandle, forwardRef } from 'react';
-import { Play, Trash2, Terminal, CheckCircle, Send } from 'lucide-react';
+import { Play, Trash2, Terminal, CheckCircle, Send, AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+type TestStatus = 'passed' | 'failed' | 'timeout' | 'not_run';
 
 interface OutputPanelProps {
   sessionId: string;
-  onCanSubmitChange?: (canSubmit: boolean) => void;
+  // Submitting lives in the page (it saves dirty files first); this panel only offers the button.
   onSubmit?: () => void;
+  submitted?: boolean;
+  submitting?: boolean;
 }
 
 export interface OutputPanelRef {
   run: () => void;
 }
 
-const OutputPanel = forwardRef<OutputPanelRef, OutputPanelProps>(({ sessionId, onCanSubmitChange, onSubmit }, ref) => {
+const OutputPanel = forwardRef<OutputPanelRef, OutputPanelProps>(({ sessionId, onSubmit, submitted, submitting }, ref) => {
   const [output, setOutput] = useState<string>('');
   const [testOutput, setTestOutput] = useState<string>('');
   const [isRunning, setIsRunning] = useState(false);
   const [lastCommand, setLastCommand] = useState<string>('');
-  const [canSubmit, setCanSubmit] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [testStatus, setTestStatus] = useState<TestStatus>('not_run');
 
   const run = useCallback(async () => {
     setIsRunning(true);
     setOutput('');
     setTestOutput('');
-    setCanSubmit(false);
-    if (onCanSubmitChange) onCanSubmitChange(false);
+    setTestStatus('not_run');
     try {
       const res = await fetch('/api/sandbox/run', {
         method: 'POST',
@@ -45,18 +47,17 @@ const OutputPanel = forwardRef<OutputPanelRef, OutputPanelProps>(({ sessionId, o
       lines.push(`$ ${data.command}`);
       if (data.stdout) lines.push(data.stdout);
       if (data.stderr) lines.push(`\x1b[stderr]\n${data.stderr}`);
-      lines.push(`\nProcess exited with code ${data.exitCode}`);
+      lines.push(data.timedOut ? '\nProcess timed out' : `\nProcess exited with code ${data.exitCode}`);
       setOutput(lines.join('\n'));
 
       if (data.testOutput) setTestOutput(data.testOutput);
-      setCanSubmit(data.canSubmit || false);
-      if (onCanSubmitChange) onCanSubmitChange(data.canSubmit || false);
+      setTestStatus(data.testStatus || 'not_run');
     } catch (err: any) {
       setOutput(`Error: ${err.message}`);
     } finally {
       setIsRunning(false);
     }
-  }, [sessionId, onCanSubmitChange]);
+  }, [sessionId]);
 
   useImperativeHandle(ref, () => ({ run }), [run]);
 
@@ -64,9 +65,8 @@ const OutputPanel = forwardRef<OutputPanelRef, OutputPanelProps>(({ sessionId, o
     setOutput('');
     setTestOutput('');
     setLastCommand('');
-    setCanSubmit(false);
-    if (onCanSubmitChange) onCanSubmitChange(false);
-  }, [onCanSubmitChange]);
+    setTestStatus('not_run');
+  }, []);
 
   return (
     <div className="h-full flex flex-col bg-[#09090b]">
@@ -140,26 +140,28 @@ const OutputPanel = forwardRef<OutputPanelRef, OutputPanelProps>(({ sessionId, o
           </div>
         )}
       </div>
-      {canSubmit && !submitted && (
-        <div className="flex items-center justify-between px-3 py-2 border-t border-[#22c55e]/20 bg-[#22c55e]/5">
+      {testStatus !== 'not_run' && !submitted && (
+        <div className={cn(
+          'flex items-center justify-between px-3 py-2 border-t',
+          testStatus === 'passed' ? 'border-[#22c55e]/20 bg-[#22c55e]/5' : 'border-[#f59e0b]/20 bg-[#f59e0b]/5'
+        )}>
           <div className="flex items-center gap-2">
-            <CheckCircle className="w-4 h-4 text-[#22c55e]" />
-            <span className="text-xs text-[#22c55e]">All tests pass! Ready to submit.</span>
+            {testStatus === 'passed'
+              ? <CheckCircle className="w-4 h-4 text-[#22c55e]" />
+              : <AlertTriangle className="w-4 h-4 text-[#f59e0b]" />}
+            <span className={cn('text-xs', testStatus === 'passed' ? 'text-[#22c55e]' : 'text-[#f59e0b]')}>
+              {testStatus === 'passed' && 'All tests pass.'}
+              {testStatus === 'failed' && 'Some tests are failing. Keep going, or submit what you have.'}
+              {testStatus === 'timeout' && 'The tests timed out. Keep going, or submit what you have.'}
+            </span>
           </div>
           <button
-            onClick={async () => {
-              setSubmitted(true);
-              await fetch('/api/sandbox/submit', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ session_id: sessionId }),
-              });
-              if (onSubmit) onSubmit();
-            }}
-            className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-md bg-[#22c55e] text-white hover:bg-[#22c55e]/90 transition-colors"
+            onClick={onSubmit}
+            disabled={submitting}
+            className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-md bg-[#22c55e] text-white hover:bg-[#22c55e]/90 transition-colors disabled:opacity-60"
           >
             <Send className="w-3 h-3" />
-            Submit
+            {submitting ? 'Submitting...' : 'Submit'}
           </button>
         </div>
       )}

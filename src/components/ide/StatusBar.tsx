@@ -16,9 +16,10 @@ interface StatusBarProps {
   activeFile: string | null;
   dirty: boolean;
   saving: boolean;
+  error?: string | null;
 }
 
-export default function StatusBar({ activeFile, dirty, saving }: StatusBarProps) {
+export default function StatusBar({ activeFile, dirty, saving, error }: StatusBarProps) {
   return (
     <div className="flex items-center justify-between px-3 h-6 bg-[#111114] border-t border-[#1e1e22] text-[10px] text-[#71717a] flex-shrink-0 select-none">
       <div className="flex items-center gap-3">
@@ -26,6 +27,7 @@ export default function StatusBar({ activeFile, dirty, saving }: StatusBarProps)
         {activeFile && <span className="text-[#3f3f46]">{activeFile}</span>}
       </div>
       <div className="flex items-center gap-3">
+        {error && <span role="alert" className="text-[#f87171]">{error}</span>}
         {activeFile && (
           <span>{saving ? 'Saving...' : dirty ? 'Modified' : 'Saved'}</span>
         )}

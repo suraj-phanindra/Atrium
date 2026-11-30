@@ -70,14 +70,14 @@ export const ARCHITECT_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'create_session',
-    description: 'Create the interview session. Spins up the E2B sandbox with the challenge code and Claude Code. Returns the candidate link and dashboard link.',
+    description: 'Create the interview session. Spins up the E2B sandbox with the challenge code; the candidate also gets a hint-only AI tutor panel. Returns the candidate link and dashboard link.',
     input_schema: {
       type: 'object' as const,
       properties: {
         challenge_id: { type: 'string' },
         rubric_id: { type: 'string' },
         candidate_name: { type: 'string' },
-        duration_minutes: { type: 'integer', default: 45 }
+        duration_minutes: { type: 'integer', default: 45, minimum: 10, maximum: 50, description: 'Interview length in minutes. 50 at most: the coding sandbox lives for one hour, including setup.' }
       },
       required: ['challenge_id', 'rubric_id']
     }

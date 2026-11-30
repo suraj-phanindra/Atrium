@@ -1,4 +1,4 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -14,14 +14,30 @@ function safeNext(next: unknown) {
   return '/interview/setup';
 }
 
+// 10 wrong guesses per client IP per 15 minutes. In memory: the app runs on one machine.
+// ponytail: per-process counter; move to the DB if Atrium ever runs more than one machine.
+const failures = new Map<string, { count: number; resetAt: number }>();
+const MAX_FAILURES = 10;
+const WINDOW_MS = 15 * 60 * 1000;
+
 async function unlock(formData: FormData) {
   'use server';
   const next = safeNext(formData.get('next'));
+  const h = await headers();
+  const ip = h.get('fly-client-ip') ?? h.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
+  const now = Date.now();
+  const f = failures.get(ip);
+  if (f && f.resetAt > now && f.count >= MAX_FAILURES) {
+    redirect(`/unlock?error=locked&next=${encodeURIComponent(next)}`);
+  }
   const secret = process.env.ATRIUM_PASSKEY;
   const given = String(formData.get('passkey') ?? '').trim();
   if (!secret || given !== secret) {
+    const fresh = !f || f.resetAt <= now;
+    failures.set(ip, { count: fresh ? 1 : f.count + 1, resetAt: fresh ? now + WINDOW_MS : f.resetAt });
     redirect(`/unlock?error=1&next=${encodeURIComponent(next)}`);
   }
+  failures.delete(ip);
   (await cookies()).set(PASSKEY_COOKIE, await passkeyToken(secret), {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
@@ -59,7 +75,9 @@ export default async function UnlockPage({
         />
         {error && (
           <p id="passkey-error" role="alert" className="text-sm text-[#f87171]">
-            That passkey didn&apos;t match. Try again.
+            {error === 'locked'
+              ? 'Too many attempts. Wait 15 minutes, then try again.'
+              : 'That passkey didn\u2019t match. Try again.'}
           </p>
         )}
         <Button type="submit" className="w-full">Unlock</Button>

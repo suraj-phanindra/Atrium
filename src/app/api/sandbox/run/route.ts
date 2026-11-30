@@ -1,17 +1,7 @@
 import { Sandbox } from 'e2b';
 import { getOrReconnectSandbox } from '../create/route';
-import { supabaseAdmin } from '@/lib/supabase/server';
-
-function detectTestCommand(generatedFiles: Record<string, string>): string | null {
-  const filenames = Object.keys(generatedFiles);
-  if (filenames.some(f => f.endsWith('.py'))) {
-    return 'cd /home/user/project && python -m pytest .atrium_tests/ -v 2>&1';
-  }
-  if (filenames.some(f => f.match(/\.(ts|tsx|js|jsx)$/))) {
-    return 'cd /home/user/project && npx jest --roots .atrium_tests/ 2>&1';
-  }
-  return null;
-}
+import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
+import { exec, testStatusOf, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
 
 function detectRunCommand(generatedFiles: Record<string, string>): string {
   const filenames = Object.keys(generatedFiles);
@@ -48,9 +38,12 @@ function detectRunCommand(generatedFiles: Record<string, string>): string {
 
 export async function POST(req: Request) {
   try {
-    const { session_id, command } = await req.json();
+    const { session_id } = await req.json();
     if (!session_id) {
       return Response.json({ error: 'session_id required' }, { status: 400 });
+    }
+    if (!(await sessionHasStatus(session_id, 'active'))) {
+      return Response.json({ error: 'No active interview session' }, { status: 403 });
     }
 
     const supabase = supabaseAdmin();
@@ -72,77 +65,60 @@ export async function POST(req: Request) {
       challengeFiles = challenge?.generated_files || {};
     }
 
-    // Determine command to run
-    let runCommand = command;
-    if (!runCommand) {
-      if (Object.keys(challengeFiles).length > 0) {
-        runCommand = detectRunCommand(challengeFiles);
-      } else {
-        runCommand = 'cd /home/user/project && echo "No challenge files found"';
-      }
-    }
+    // The command always comes from the challenge, never the request: a client-supplied command
+    // would run outside the terminal and never be captured.
+    const runCommand = Object.keys(challengeFiles).length > 0
+      ? detectRunCommand(challengeFiles)
+      : 'cd /home/user/project && echo "No challenge files found"';
 
-    // Get sandbox
     const sandboxInfo = await getOrReconnectSandbox(session_id);
     const sandbox = sandboxInfo?.sandbox as Sandbox | undefined;
-
     if (!sandbox) {
       return Response.json({ error: 'No active sandbox' }, { status: 404 });
     }
 
-    const result = await sandbox.commands.run(runCommand, { timeoutMs: 30000 });
+    // A crashing program is a result to show the candidate, not a server error.
+    const result = await exec(sandbox, runCommand, 30000);
+    const output = result.timedOut
+      ? 'Program timed out after 30s.'
+      : [result.stdout, result.stderr].filter(Boolean).join('\n');
 
-    const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
-
-    // Log the run as an event
-    await supabase.from('events').insert({
+    const { error: runEventError } = await supabase.from('events').insert({
       session_id,
       event_type: 'code_run',
       raw_content: output || '(no output)',
-      metadata: { command: runCommand, exit_code: result.exitCode },
+      metadata: { command: runCommand, exit_code: result.exitCode, timed_out: result.timedOut },
     });
+    if (runEventError) console.error('[run] code_run event insert failed:', runEventError.message);
 
-    // Run tests if available and test files actually exist
+    // Run the tests if the challenge has them. A failing suite exits non-zero: that is "failed",
+    // not a timeout, and never counts as passing.
     let testOutput = '';
-    let testsPassed = true;
-    const testCmd = detectTestCommand(challengeFiles);
-    if (testCmd && sandbox) {
-      const checkResult = await sandbox.commands.run(
-        'ls /home/user/project/.atrium_tests/ 2>/dev/null | head -1',
-        { timeoutMs: 5000 }
-      );
-      if (checkResult.stdout?.trim()) {
-        try {
-          const testResult = await sandbox.commands.run(testCmd, { timeoutMs: 60000 });
-          testOutput = [testResult.stdout, testResult.stderr].filter(Boolean).join('\n');
-          testsPassed = testResult.exitCode === 0;
-        } catch {
-          testOutput = 'Test execution timed out — you can still submit your solution.';
-          testsPassed = true; // Don't block submit on test infra issues
-        }
+    let testStatus: TestStatus = 'not_run';
+    const testCmd = detectTestCommand(challengeFiles)?.cmd;
+    if (testCmd) {
+      const check = await exec(sandbox, 'ls /home/user/project/.atrium_tests/ 2>/dev/null | head -1', 5000);
+      if (check.stdout.trim()) {
+        const tests = await exec(sandbox, testCmd, 60000);
+        testStatus = testStatusOf(tests);
+        testOutput = tests.timedOut
+          ? 'Tests timed out after 60s.'
+          : [tests.stdout, tests.stderr].filter(Boolean).join('\n');
       }
     }
 
-    const canSubmit = result.exitCode === 0 && testsPassed;
-
-    // Trigger immediate observer cycle (fire-and-forget)
-    const origin = new URL(req.url).origin;
-    fetch(`${origin}/api/analysis`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id, action: 'run_cycle' }),
-    }).catch(() => {});
-
     return Response.json({
-      stdout: result.stdout || '',
-      stderr: result.stderr || '',
+      stdout: result.stdout,
+      stderr: result.stderr,
       exitCode: result.exitCode,
+      timedOut: result.timedOut,
       command: runCommand,
       testOutput,
-      testsPassed,
-      canSubmit,
+      testStatus,
+      testsPassed: testStatus === 'passed',
     });
   } catch (error: any) {
-    return Response.json({ error: error.message }, { status: 500 });
+    console.error('[run] failed:', error);
+    return Response.json({ error: 'Run failed. Try again.' }, { status: 500 });
   }
 }

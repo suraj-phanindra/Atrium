@@ -20,7 +20,7 @@ export function StatsBar({
   const stats = [
     { label: 'AI Prompts', value: aiPrompts, color: '#3b82f6', subtitle: `Avg tokens per prompt` },
     { label: 'Files Changed', value: filesChanged, color: '#a78bfa', subtitle: 'File modifications' },
-    { label: 'Commands Run', value: commandsRun, color: '#fb923c', subtitle: 'Terminal commands' },
+    { label: 'Terminal Activity', value: commandsRun, color: '#fb923c', subtitle: 'Output bursts' },
     { label: 'Signals', value: `${signals.green}G ${signals.yellow}Y ${signals.red}R`, color: '#34d399', subtitle: `${signals.green + signals.yellow + signals.red} total` },
     { label: 'Reasoning', value: reasoningCount, color: '#22d3ee', subtitle: `Phase changes: ${phaseChanges}` },
     { label: 'Copilot Tips', value: copilotTips, color: '#f472b6', subtitle: `${highPriorityCopilot} high priority` },

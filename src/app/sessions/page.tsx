@@ -40,10 +40,14 @@ export default function SessionsPage() {
     }
   };
 
-  const getSessionLink = (s: Session) => {
-    if (s.status === 'active') return `/interview/${s.id}/dashboard`;
-    if (s.status === 'completed') return `/interview/${s.id}/dashboard`;
-    return `/interview/${s.id}/candidate`;
+  // Always the dashboard: opening the candidate page starts the interview (sandbox, clock, and
+  // E2B's 1-hour sandbox limit), so the interviewer copies that link instead of visiting it.
+  const getSessionLink = (s: Session) => `/interview/${s.id}/dashboard`;
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyCandidateLink = async (id: string) => {
+    await navigator.clipboard.writeText(`${window.location.origin}/interview/${id}/candidate`);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(c => (c === id ? null : c)), 2000);
   };
 
   const formatDate = (d: string) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -103,10 +107,10 @@ export default function SessionsPage() {
         ) : (
           <div className="space-y-2">
             {sessions.map(s => (
+              <div key={s.id} className="flex items-stretch gap-2">
               <button
-                key={s.id}
                 onClick={() => router.push(getSessionLink(s))}
-                className="w-full flex items-center justify-between px-4 py-3 rounded-xl border border-[#27272a] bg-[#111114] hover:border-[#3b82f6]/30 transition-all group"
+                className="flex-1 flex items-center justify-between px-4 py-3 rounded-xl border border-[#27272a] bg-[#111114] hover:border-[#3b82f6]/30 transition-all group"
               >
                 <div className="flex items-center gap-4">
                   <span className={cn('text-[10px] uppercase font-semibold px-2 py-0.5 rounded border', getStatusColor(s.status))}>
@@ -126,6 +130,15 @@ export default function SessionsPage() {
                   <ArrowRight className="w-4 h-4 text-[#52525b] group-hover:text-[#3b82f6] transition-colors" />
                 </div>
               </button>
+              {s.status === 'pending' && (
+                <button
+                  onClick={() => copyCandidateLink(s.id)}
+                  className="px-3 rounded-xl border border-[#27272a] bg-[#111114] text-xs text-[#a1a1aa] hover:text-[#fafafa] hover:border-[#3b82f6]/30 transition-all"
+                >
+                  {copiedId === s.id ? 'Copied' : 'Copy candidate link'}
+                </button>
+              )}
+              </div>
             ))}
           </div>
         )}

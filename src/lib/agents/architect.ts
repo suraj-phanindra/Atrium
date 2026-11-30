@@ -4,6 +4,8 @@ import { extractPdfText } from '@/lib/pdf/parser';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { getPublic } from '@/lib/net/publicFetch';
+import { clampDuration } from '@/lib/session/duration';
 
 const anthropic = new Anthropic();
 
@@ -79,11 +81,15 @@ export async function handleToolCall(
     case 'fetch_sdk_docs': {
       const { url } = input;
       try {
-        const response = await fetch(url, {
-          headers: { 'User-Agent': 'Atrium/1.0' },
-          signal: AbortSignal.timeout(15000),
-        });
-        const html = await response.text();
+        let target = String(url);
+        let page: { status: number; location?: string; body: string } | null = null;
+        for (let hop = 0; hop < 4; hop++) {
+          const r = await getPublic(target);
+          if (!r.location) { page = r; break; }
+          target = new URL(r.location, target).href;
+        }
+        if (!page) return JSON.stringify({ success: false, error: 'Too many redirects' });
+        const html = page.body;
         // Strip HTML tags, keep text content
         const text = html
           .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -277,7 +283,7 @@ Respond with ONLY the JSON object. No wrapping, no explanation.`;
         challenge_id: challenge_id || context.challengeId,
         rubric_id: rubric_id || context.rubricId,
         status: 'pending',
-        duration_minutes: duration_minutes || 45,
+        duration_minutes: clampDuration(duration_minutes),
       }).select().single();
 
       if (error) throw error;
