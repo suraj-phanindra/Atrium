@@ -12,14 +12,19 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
   useEffect(() => {
     if (!termRef.current) return;
 
-    let cleanup: (() => void) | undefined;
+    // Torn down in reverse creation order. If the component unmounts mid-setup, setup stops at
+    // its next checkpoint and whatever it already created is still disposed.
+    let disposed = false;
+    const disposers: (() => void)[] = [];
+    const dispose = () => { while (disposers.length) disposers.pop()!(); };
 
     (async () => {
       const { Terminal } = await import('@xterm/xterm');
       const { FitAddon } = await import('@xterm/addon-fit');
       const { createClient } = await import('@/lib/supabase/client');
 
-      if (!termRef.current) return;
+      if (disposed || !termRef.current) return;
+      const el = termRef.current;
 
       const term = new Terminal({
         cursorBlink: true,
@@ -33,27 +38,54 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
         },
         scrollback: 5000,
       });
+      disposers.push(() => term.dispose());
 
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
-      term.open(termRef.current);
+      term.open(el);
+
+      // Keystrokes must reach the PTY in order. Separate parallel requests arrive scrambled, so
+      // send one request at a time and batch whatever is typed meanwhile into the next one.
+      // Wired up before the connection setup below so nothing typed during startup is lost
+      // (the Ctrl+L after subscribing redraws the line being typed).
+      let pending = '';
+      let sending = false;
+      const sendInput = async (data: string) => {
+        pending += data;
+        if (sending) return;
+        sending = true;
+        while (pending && !disposed) {
+          const batch = pending;
+          pending = '';
+          await fetch('/api/sandbox/input', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: sessionId, data: batch }),
+          }).catch(() => {});
+        }
+        sending = false;
+      };
+      const input = term.onData(sendInput);
+      disposers.push(() => input.dispose());
 
       const supabase = createClient();
 
-      // Sync terminal size with server PTY
+      // Resize the PTY only when the size actually changes: every resize makes bash redraw its
+      // prompt, and a hidden pane measures 0x0.
+      let lastSize = '';
       const syncSize = async () => {
+        if (disposed || !el.offsetWidth || !el.offsetHeight) return;
         try {
           fitAddon.fit();
         } catch { return; }
-        const cols = term.cols;
-        const rows = term.rows;
-        if (cols && rows) {
-          await fetch('/api/sandbox/resize', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, cols, rows }),
-          }).catch(() => {});
-        }
+        const size = `${term.cols}x${term.rows}`;
+        if (!term.cols || !term.rows || size === lastSize) return;
+        lastSize = size;
+        await fetch('/api/sandbox/resize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId, cols: term.cols, rows: term.rows }),
+        }).catch(() => {});
       };
 
       // 1. Fit + resize PTY BEFORE subscribing to broadcast.
@@ -64,6 +96,7 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
       await syncSize();
       // Let SIGWINCH output flush through broadcast (we miss it — intentional)
       await new Promise(r => setTimeout(r, 400));
+      if (disposed) return dispose();
 
       // 2. NOW subscribe — from this point we only see fresh data
       const channel = supabase
@@ -71,42 +104,28 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
         .on('broadcast', { event: 'terminal_data' }, ({ payload }) => {
           term.write(payload.data);
         });
+      disposers.push(() => { channel.unsubscribe(); });
 
       await new Promise<void>((resolve) => {
         channel.subscribe((status) => {
           if (status === 'SUBSCRIBED') resolve();
         });
       });
+      if (disposed) return dispose();
 
-      // 3. Ctrl+L: bash clears screen and draws exactly one prompt
-      await fetch('/api/sandbox/input', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId, data: '\f' }),
-      }).catch(() => {});
+      // 3. Ctrl+L: bash clears screen and draws exactly one prompt (plus anything already typed).
+      //    Through the same queue, so it stays ordered with keystrokes.
+      sendInput('\f');
 
-      // Refit + resize on container resize
-      const ro = new ResizeObserver(() => syncSize());
-      ro.observe(termRef.current);
-
-      // Send keystrokes to sandbox
-      term.onData(async (data) => {
-        await fetch('/api/sandbox/input', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: sessionId, data }),
-        });
-      });
-
-      cleanup = () => {
-        ro.disconnect();
-        channel.unsubscribe();
-        term.dispose();
-      };
+      // Refit + resize on container resize (no-op when the size is unchanged)
+      const ro = new ResizeObserver(() => { syncSize(); });
+      ro.observe(el);
+      disposers.push(() => ro.disconnect());
     })();
 
     return () => {
-      if (cleanup) cleanup();
+      disposed = true;
+      dispose();
     };
   }, [sessionId]);
 

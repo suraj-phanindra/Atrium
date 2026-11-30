@@ -41,6 +41,8 @@ export default function CandidatePage() {
 
   // Bottom panel: output (default) or terminal
   const [terminalVisible, setTerminalVisible] = useState(false);
+  // Once opened, the terminal stays mounted (hidden when not shown) so toggling doesn't reconnect it.
+  const [terminalOpened, setTerminalOpened] = useState(false);
   const [outputVisible, setOutputVisible] = useState(true);
   const outputRef = useRef<OutputPanelRef>(null);
   const [canSubmit, setCanSubmit] = useState(false);
@@ -150,6 +152,7 @@ export default function CandidatePage() {
 
   const showTerminal = useCallback(() => {
     setTerminalVisible(true);
+    setTerminalOpened(true);
     setOutputVisible(false);
   }, []);
 
@@ -486,8 +489,8 @@ export default function CandidatePage() {
                   />
                 </Allotment.Pane>
               )}
-              {terminalVisible && (
-                <Allotment.Pane minSize={100} preferredSize={280}>
+              {terminalOpened && (
+                <Allotment.Pane minSize={100} preferredSize={280} visible={terminalVisible}>
                   <TerminalPanel sessionId={sessionId} sandboxReady={sandboxReady} />
                 </Allotment.Pane>
               )}
