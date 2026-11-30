@@ -125,7 +125,7 @@ export default function ClaudeChat({ sessionId, challengeDescription }: ClaudeCh
         <Image src="/claude-logo.png" alt="Claude" width={16} height={16} />
         <span className="text-sm font-medium text-[#fafafa]">Claude</span>
         <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#E87A41]/10 text-[#E87A41] border border-[#E87A41]/20 shadow-[0_0_8px_rgba(232,122,65,0.3)] font-mono">
-          sonnet 4.5
+          sonnet 5.5
         </span>
       </div>
 
