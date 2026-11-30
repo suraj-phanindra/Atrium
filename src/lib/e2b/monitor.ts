@@ -16,6 +16,8 @@ function subscribed(channel: RealtimeChannel, ms = 15000) {
   });
 }
 
+const IGNORED_PATH = /(^|\/)(node_modules|__pycache__|\.git|\.pytest_cache|\.mypy_cache)(\/|$)|\.pyc$/;
+
 const TERMINAL_FLUSH_MS = 500;
 const TERMINAL_MAX_CHUNK = 64 * 1024;
 
@@ -34,7 +36,11 @@ export async function startActivityCapture(
   const fileEventThrottle = new Map<string, number>();
   const FILE_EVENT_COOLDOWN_MS = 120_000;
 
+  // Recursive: most challenges keep their code in a package directory, and a top-level-only watch
+  // recorded none of those edits ("Files changed: 0" for a candidate who fixed two files).
+  // Build and cache churn is skipped; edits under .atrium_tests are kept on purpose.
   const watcher = await sandbox.files.watchDir('/home/user/project', async (event) => {
+    if (IGNORED_PATH.test(event.name)) return;
     await filesChannel.send({ type: 'broadcast', event: 'file_change', payload: { name: event.name } });
 
     const now = Date.now();
@@ -48,7 +54,7 @@ export async function startActivityCapture(
       raw_content: JSON.stringify(event),
       metadata: { type: event.type, name: event.name },
     });
-  }, { timeoutMs: 0 });
+  }, { timeoutMs: 0, recursive: true });
 
   // Create terminal broadcast channel ONCE and subscribe before PTY creation
   const terminalChannel = supabase.channel(`terminal:${sessionId}`);
