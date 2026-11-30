@@ -35,16 +35,18 @@ export function testStatusOf(r: ExecResult | null): TestStatus {
 // sys.path, so a candidate's pytest.py or _pytest/ replaced the runner, and a pyproject.toml with
 // addopts = "--co" made it collect without running (all three passed a wrong solution). Here the
 // project goes on sys.path last, after pytest is loaded, and project config files are ignored.
-const PYTEST = `python -c "import os, sys; cwd = os.getcwd(); sys.path = [p for p in sys.path if p not in ('', '.', cwd)]; import pytest; sys.path.append(cwd); sys.exit(pytest.main(['-c', '/dev/null', '--rootdir', cwd, '-p', 'no:cacheprovider', '-v', '.atrium_tests/']))"`;
+const pytest = (extra: string) => `python -c "import os, sys; cwd = os.getcwd(); sys.path = [p for p in sys.path if p not in ('', '.', cwd)]; import pytest; sys.path.append(cwd); sys.exit(pytest.main(['-c', '/dev/null', '--rootdir', cwd, '-p', 'no:cacheprovider', '-v'${extra}, '.atrium_tests/']))"`;
 
-// Shared by Run and by finalizeSession, so both run the same suite.
-export function detectTestCommand(generatedFiles: Record<string, string>): string | null {
+// Shared by Run and by grading, so both run the same suite. With reportPath (grading), the runner
+// also writes its machine-readable report there; see statusFromReport.
+export function detectTestCommand(generatedFiles: Record<string, string>, reportPath?: string):
+  { cmd: string; report: 'junit' | 'jest' } | null {
   const filenames = Object.keys(generatedFiles);
   if (filenames.some(f => f.endsWith('.py'))) {
-    return `cd /home/user/project && ${PYTEST} 2>&1`;
+    return { cmd: `cd /home/user/project && ${pytest(reportPath ? `, '--junitxml=${reportPath}'` : '')} 2>&1`, report: 'junit' };
   }
   if (filenames.some(f => f.match(/\.(ts|tsx|js|jsx)$/))) {
-    return 'cd /home/user/project && npx jest --roots .atrium_tests/ 2>&1';
+    return { cmd: `cd /home/user/project && npx jest --roots .atrium_tests/${reportPath ? ` --json --outputFile=${reportPath}` : ''} 2>&1`, report: 'jest' };
   }
   return null;
 }

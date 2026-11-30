@@ -7,8 +7,10 @@ import { SUMMARY_SYSTEM, SUMMARY_USER } from '@/lib/agents/prompts';
 import { activeSandboxes } from '@/app/api/sandbox/create/route';
 import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { isTestFile } from '@/lib/e2b/testFiles';
-import { classifyProjectFile, MANIFEST } from './gradingFiles';
-import { exec, testStatusOf, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
+import { snapshotDecision, forGrading, MAX_FILE_BYTES, MAX_SNAPSHOT_BYTES } from './gradingFiles';
+import { statusFromReport } from '@/lib/e2b/testReport';
+import { randomUUID } from 'node:crypto';
+import { exec, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
 import { normalizeSummary } from './score';
 import { isPastDeadline } from './duration';
 
@@ -100,9 +102,9 @@ export async function enforceDeadline(s: { id: string; status: string; started_a
 
 interface Snapshot { files: Record<string, string>; notCopied: string[] }
 
-// The candidate's project when the interview ended: every text file except tests and test
-// config, which always come from the challenge as written. Anything skipped is listed, so the
-// report can say what the grade did not include.
+// The candidate's project when the interview ended, for review and grading: every text file except
+// tests and runner-affecting files. Their processes may still be running, so each read is capped
+// at the moment of reading (a file can grow after it was listed) and refuses symlinks.
 async function snapshotProject(sandbox: Sandbox): Promise<Snapshot> {
   const list = await exec(
     sandbox,
@@ -111,39 +113,47 @@ async function snapshotProject(sandbox: Sandbox): Promise<Snapshot> {
   );
   const files: Record<string, string> = {};
   const notCopied: string[] = [];
+  let total = 0;
   for (const line of list.stdout.split('\n').filter(Boolean)) {
     const space = line.indexOf(' ');
-    const size = Number(line.slice(0, space));
     const rel = line.slice(space + 1);
-    const kind = classifyProjectFile(rel, size);
-    if (kind === 'pristine') continue; // always from the challenge
-    if (kind === 'skip') { notCopied.push(rel); continue; }
-    const text = await sandbox.files.read(`/home/user/project/${rel}`);
-    if (text.includes('\u0000') || text.includes('\uFFFD')) { notCopied.push(rel); continue; } // binary
+    const decision = snapshotDecision(rel, Number(line.slice(0, space)));
+    if (decision === 'pristine') continue;
+    if (decision === 'skip' || total >= MAX_SNAPSHOT_BYTES) { notCopied.push(rel); continue; }
+    // rel passed SAFE_PATH (no quotes or shell characters).
+    const r = await exec(sandbox, `f='/home/user/project/${rel}'; test -f "$f" && ! test -L "$f" && head -c ${MAX_FILE_BYTES + 1} "$f"`, 10_000);
+    const text = r.exitCode === 0 ? r.stdout : null;
+    if (text === null || Buffer.byteLength(text) > MAX_FILE_BYTES || text.includes('\u0000') || text.includes('\uFFFD')) {
+      notCopied.push(rel); // vanished, became a link, grew, or binary
+      continue;
+    }
     files[rel] = text;
+    total += text.length;
   }
   return { files, notCopied };
 }
 
 // Grading never runs where the candidate worked: they have sudo there and can change the tests.
 // A fresh sandbox gets the challenge files as written, with the candidate's files on top.
-async function gradeInFreshSandbox(challenge: any, files: Record<string, string>) {
+// The verdict comes from the runner's report at an unguessable path, not its exit code.
+async function gradeInFreshSandbox(challenge: any, graded: Record<string, string>) {
   const original: Record<string, string> = challenge?.generated_files || {};
-  const testCmd = detectTestCommand(original);
-  if (!testCmd || !Object.keys(original).some(isTestFile)) {
+  const reportPath = `/tmp/atrium-report-${randomUUID()}`;
+  const test = detectTestCommand(original, reportPath);
+  if (!test || !Object.keys(original).some(isTestFile)) {
     return { status: 'not_run' as TestStatus, output: 'This challenge has no tests.' };
   }
   let sb: Sandbox | null = null;
   try {
-    const graded = Object.fromEntries(Object.entries(files).filter(([path]) => !MANIFEST.test(path)));
     ({ sandbox: sb } = await createInterviewSandbox({ ...original, ...graded }, challenge.description || '', 10 * 60_000));
-    // pytest exits 5 and jest 1 when they find no tests: that is "not run", not "failed".
     const present = await exec(sb, 'ls /home/user/project/.atrium_tests/ 2>/dev/null | head -1', 5000);
     if (!present.stdout.trim()) return { status: 'not_run' as TestStatus, output: 'No tests were found to run.' };
-    const r = await exec(sb, testCmd, 120_000);
+    const r = await exec(sb, test.cmd, 120_000);
+    if (r.timedOut) return { status: 'timeout' as TestStatus, output: 'Tests timed out after 120s.' };
+    const report = await exec(sb, `head -c 5000000 ${reportPath} 2>/dev/null`, 10_000);
     return {
-      status: testStatusOf(r),
-      output: r.timedOut ? 'Tests timed out after 120s.' : [r.stdout, r.stderr].filter(Boolean).join('\n'),
+      status: statusFromReport(test.report, report.exitCode === 0 && report.stdout ? report.stdout : null),
+      output: [r.stdout, r.stderr].filter(Boolean).join('\n'),
     };
   } finally {
     await sb?.kill().catch(() => {});
@@ -156,17 +166,16 @@ async function gradeAndSummarize(sessionId: string, session: any, snapshot: Snap
   let status: TestStatus = 'not_run';
   let output = 'The final code could not be read from the sandbox, so the tests did not run.';
   if (snapshot) {
+    const { graded, notApplied } = forGrading(snapshot.files, challenge?.generated_files || {});
     try {
-      ({ status, output } = await gradeInFreshSandbox(challenge, snapshot.files));
+      ({ status, output } = await gradeInFreshSandbox(challenge, graded));
     } catch (e) {
       console.error('[finalize] grading failed:', e);
       output = 'The grading sandbox failed, so the tests did not run.';
     }
-    const original: Record<string, string> = challenge?.generated_files || {};
-    const changedManifests = Object.keys(snapshot.files).filter(p => MANIFEST.test(p) && snapshot.files[p] !== original[p]);
     const notes = [
-      snapshot.notCopied.length && `Not included in grading (binary, too large or unusual name): ${snapshot.notCopied.join(', ')}`,
-      changedManifests.length && `Dependency changes not applied in grading (the challenge's versions were used): ${changedManifests.join(', ')}`,
+      snapshot.notCopied.length && `Not included (binary, too large or unusual name): ${snapshot.notCopied.join(', ')}`,
+      notApplied.length && `Changes to these challenge files were not applied in grading (the challenge's versions were used): ${notApplied.join(', ')}`,
     ].filter(Boolean);
     if (notes.length) output = `${notes.join('\n')}\n\n${output}`;
   }

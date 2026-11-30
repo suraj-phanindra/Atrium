@@ -95,7 +95,7 @@ export async function POST(req: Request) {
     // not a timeout, and never counts as passing.
     let testOutput = '';
     let testStatus: TestStatus = 'not_run';
-    const testCmd = detectTestCommand(challengeFiles);
+    const testCmd = detectTestCommand(challengeFiles)?.cmd;
     if (testCmd) {
       const check = await exec(sandbox, 'ls /home/user/project/.atrium_tests/ 2>/dev/null | head -1', 5000);
       if (check.stdout.trim()) {
