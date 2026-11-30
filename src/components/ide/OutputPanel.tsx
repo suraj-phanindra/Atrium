@@ -42,12 +42,16 @@ const OutputPanel = forwardRef<OutputPanelRef, OutputPanelProps>(({ sessionId, o
         return;
       }
 
-      setLastCommand(data.command);
+      setLastCommand(data.command ?? 'tests');
       const lines: string[] = [];
-      lines.push(`$ ${data.command}`);
-      if (data.stdout) lines.push(data.stdout);
-      if (data.stderr) lines.push(`\x1b[stderr]\n${data.stderr}`);
-      lines.push(data.timedOut ? '\nProcess timed out' : `\nProcess exited with code ${data.exitCode}`);
+      if (data.command) {
+        lines.push(`$ ${data.command}`);
+        if (data.stdout) lines.push(data.stdout);
+        if (data.stderr) lines.push(`\x1b[stderr]\n${data.stderr}`);
+        lines.push(data.timedOut ? '\nProcess timed out' : `\nProcess exited with code ${data.exitCode}`);
+      } else {
+        lines.push('This challenge has no program to run, so Run runs the tests.');
+      }
       setOutput(lines.join('\n'));
 
       if (data.testOutput) setTestOutput(data.testOutput);

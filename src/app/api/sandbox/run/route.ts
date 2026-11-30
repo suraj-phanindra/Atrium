@@ -2,11 +2,12 @@ import { Sandbox } from 'e2b';
 import { getOrReconnectSandbox } from '../create/route';
 import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 import { exec, testStatusOf, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
+import { isTestFile } from '@/lib/e2b/testFiles';
 
-function detectRunCommand(generatedFiles: Record<string, string>): string {
-  const filenames = Object.keys(generatedFiles);
-
-  // Check for package.json with start script
+// The program to run, if the challenge has one: a start/dev script, a conventional entry file, or
+// the only top-level source file. Never a test file (those are hidden in .atrium_tests), and
+// nothing for a library-style challenge, where Run just runs the tests.
+function detectRunCommand(generatedFiles: Record<string, string>): string | null {
   if (generatedFiles['package.json']) {
     try {
       const pkg = JSON.parse(generatedFiles['package.json']);
@@ -14,26 +15,21 @@ function detectRunCommand(generatedFiles: Record<string, string>): string {
       if (pkg.scripts?.dev) return 'cd /home/user/project && npm run dev';
     } catch { /* ignore parse errors */ }
   }
-
-  // Python
-  if (filenames.some(f => f.endsWith('.py'))) {
-    const main = filenames.find(f => f === 'main.py' || f === 'app.py');
-    return `cd /home/user/project && python ${main || filenames.find(f => f.endsWith('.py'))!}`;
+  const files = Object.keys(generatedFiles).filter(f => !isTestFile(f));
+  const runners: [RegExp, string, string[]][] = [
+    [/\.py$/, 'python', ['main.py', 'app.py', '__main__.py']],
+    [/\.ts$/, 'npx tsx', ['index.ts', 'main.ts']],
+    [/\.js$/, 'node', ['index.js', 'main.js']],
+  ];
+  for (const [ext, runner, entries] of runners) {
+    const ofType = files.filter(f => ext.test(f));
+    if (!ofType.length) continue;
+    const entry = entries.find(e => ofType.includes(e));
+    const topLevel = ofType.filter(f => !f.includes('/'));
+    const target = entry ?? (topLevel.length === 1 ? topLevel[0] : null);
+    return target ? `cd /home/user/project && ${runner} ${target}` : null;
   }
-
-  // TypeScript
-  if (filenames.some(f => f.endsWith('.ts'))) {
-    const main = filenames.find(f => f === 'index.ts' || f === 'main.ts');
-    return `cd /home/user/project && npx tsx ${main || filenames.find(f => f.endsWith('.ts'))!}`;
-  }
-
-  // JavaScript
-  if (filenames.some(f => f.endsWith('.js'))) {
-    const main = filenames.find(f => f === 'index.js' || f === 'main.js');
-    return `cd /home/user/project && node ${main || filenames.find(f => f.endsWith('.js'))!}`;
-  }
-
-  return 'cd /home/user/project && echo "No runnable file detected"';
+  return null;
 }
 
 export async function POST(req: Request) {
@@ -67,9 +63,7 @@ export async function POST(req: Request) {
 
     // The command always comes from the challenge, never the request: a client-supplied command
     // would run outside the terminal and never be captured.
-    const runCommand = Object.keys(challengeFiles).length > 0
-      ? detectRunCommand(challengeFiles)
-      : 'cd /home/user/project && echo "No challenge files found"';
+    const runCommand = detectRunCommand(challengeFiles);
 
     const sandboxInfo = await getOrReconnectSandbox(session_id);
     const sandbox = sandboxInfo?.sandbox as Sandbox | undefined;
@@ -78,18 +72,7 @@ export async function POST(req: Request) {
     }
 
     // A crashing program is a result to show the candidate, not a server error.
-    const result = await exec(sandbox, runCommand, 30000);
-    const output = result.timedOut
-      ? 'Program timed out after 30s.'
-      : [result.stdout, result.stderr].filter(Boolean).join('\n');
-
-    const { error: runEventError } = await supabase.from('events').insert({
-      session_id,
-      event_type: 'code_run',
-      raw_content: output || '(no output)',
-      metadata: { command: runCommand, exit_code: result.exitCode, timed_out: result.timedOut },
-    });
-    if (runEventError) console.error('[run] code_run event insert failed:', runEventError.message);
+    const result = runCommand ? await exec(sandbox, runCommand, 30000) : null;
 
     // Run the tests if the challenge has them. A failing suite exits non-zero: that is "failed",
     // not a timeout, and never counts as passing.
@@ -107,11 +90,28 @@ export async function POST(req: Request) {
       }
     }
 
+    // One event per Run, with the test result first: whether and how the candidate tested is
+    // evidence for the evaluation (the 200-character excerpt it sees starts with the verdict).
+    const programOutput = result
+      ? (result.timedOut ? 'Program timed out after 30s.' : [result.stdout, result.stderr].filter(Boolean).join('\n'))
+      : '';
+    const testSummary = testOutput.split('\n').filter(l => /\b(passed|failed|error)\b/i.test(l)).at(-1) ?? '';
+    const { error: runEventError } = await supabase.from('events').insert({
+      session_id,
+      event_type: 'code_run',
+      raw_content: [
+        `Tests: ${testStatus}${testSummary ? ` (${testSummary.replace(/=+/g, '').trim()})` : ''}`,
+        runCommand ? `Program (${runCommand.replace('cd /home/user/project && ', '')}): exit ${result?.exitCode ?? 'timeout'}\n${programOutput}` : '',
+      ].filter(Boolean).join('\n').slice(0, 20000),
+      metadata: { command: runCommand, exit_code: result?.exitCode ?? null, test_status: testStatus },
+    });
+    if (runEventError) console.error('[run] code_run event insert failed:', runEventError.message);
+
     return Response.json({
-      stdout: result.stdout,
-      stderr: result.stderr,
-      exitCode: result.exitCode,
-      timedOut: result.timedOut,
+      stdout: result?.stdout ?? '',
+      stderr: result?.stderr ?? '',
+      exitCode: result?.exitCode ?? null,
+      timedOut: result?.timedOut ?? false,
       command: runCommand,
       testOutput,
       testStatus,

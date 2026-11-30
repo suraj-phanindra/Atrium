@@ -61,7 +61,14 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
         <div>
           <span className="text-[11px] uppercase tracking-wide text-[#71717a]">Overall Score</span>
           {typeof content.overall_score === 'number' ? (
-            <div className="text-3xl font-bold text-[#fafafa] font-mono">{Math.min(10, content.overall_score).toFixed(1)}<span className="text-lg text-[#71717a]">/10</span></div>
+            <>
+              <div className="text-3xl font-bold text-[#fafafa] font-mono">{Math.min(10, content.overall_score).toFixed(1)}<span className="text-lg text-[#71717a]">/10</span></div>
+              {typeof content.scored_weight_pct === 'number' && content.scored_weight_pct < 100 && (
+                <div className={`text-[10px] ${content.scored_weight_pct < 50 ? 'text-[#fb923c]' : 'text-[#71717a]'}`}>
+                  Based on {content.scored_weight_pct}% of the rubric; the rest had too little evidence
+                </div>
+              )}
+            </>
           ) : (
             <div className="mt-1 text-sm text-[#a1a1aa]">Not enough evidence to score</div>
           )}

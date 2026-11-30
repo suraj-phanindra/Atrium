@@ -170,7 +170,7 @@ export default function CandidatePage() {
       const res = await fetch('/api/sandbox/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId }),
+        body: JSON.stringify({ session_id: sessionId, auto: !!opts?.auto }),
       });
       if (!res.ok && res.status !== 409) throw new Error('submit failed');
       setSubmitted(true);
