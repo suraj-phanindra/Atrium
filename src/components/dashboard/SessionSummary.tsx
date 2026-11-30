@@ -14,6 +14,13 @@ const HIRING_SIGNAL_COLORS: Record<string, { bg: string; text: string }> = {
   strong_no: { bg: '#f8717120', text: '#f87171' },
 };
 
+const FINAL_TESTS: Record<string, { label: string; color: string }> = {
+  passed: { label: 'Passed', color: 'text-[#34d399]' },
+  failed: { label: 'Failed', color: 'text-[#f87171]' },
+  timeout: { label: 'Timed out', color: 'text-[#fb923c]' },
+  not_run: { label: 'Not run', color: 'text-[#a1a1aa]' },
+};
+
 export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
   const content = summary?.content;
   if (!content) return null;
@@ -64,6 +71,16 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
             {content.hiring_signal?.replace(/_/g, ' ')}
           </div>
         </div>
+        {content.final_tests && (
+          <div>
+            <span className="text-[11px] uppercase tracking-wide text-[#71717a]">Final Tests</span>
+            <div className={`mt-1 text-sm font-medium ${FINAL_TESTS[content.final_tests]?.color ?? 'text-[#a1a1aa]'}`}>
+              {FINAL_TESTS[content.final_tests]?.label ?? content.final_tests}
+            </div>
+            {/* Not tamper-proof: the candidate can modify their own environment. */}
+            <div className="text-[10px] text-[#71717a]">Ran in the candidate&apos;s sandbox</div>
+          </div>
+        )}
       </div>
 
       {/* One-line summary */}

@@ -1,17 +1,35 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
+import { supabaseAdmin } from '@/lib/supabase/server';
 
 const anthropic = new Anthropic({
   apiKey: process.env.CANDIDATE_ANTHROPIC_KEY,
 });
 
+const MAX_MESSAGES = 40;
+const MAX_CHARS = 8000;
+
+type ChatMessage = { role: 'user' | 'assistant'; content: string };
+function validMessages(m: unknown): m is ChatMessage[] {
+  return Array.isArray(m) && m.length > 0 && m.length <= MAX_MESSAGES && m.every(x =>
+    (x?.role === 'user' || x?.role === 'assistant') && typeof x.content === 'string' && x.content.length <= MAX_CHARS
+  ) && m[m.length - 1].role === 'user';
+}
+
 export async function POST(req: Request) {
-  const { session_id, messages, challenge_context } = await req.json();
+  const { session_id, messages } = await req.json().catch(() => ({}));
+  if (typeof session_id !== 'string' || !validMessages(messages)) {
+    return Response.json({ error: 'Invalid request' }, { status: 400 });
+  }
 
   // The tutor bills CANDIDATE_ANTHROPIC_KEY and has no passkey, so only serve live interviews.
-  if (!(await sessionHasStatus(session_id, 'active'))) {
+  // The challenge text comes from the database: taking it from the browser let a candidate
+  // rewrite the tutor's instructions.
+  const { data: session } = await supabaseAdmin()
+    .from('sessions').select('status, challenges(description)').eq('id', session_id).maybeSingle();
+  if (session?.status !== 'active') {
     return Response.json({ error: 'No active interview session' }, { status: 403 });
   }
+  const challenge_context = (session as any).challenges?.description as string | undefined;
 
   const systemPrompt = `You are a helpful AI tutor embedded in a coding challenge environment.
 
@@ -30,10 +48,7 @@ ${challenge_context ? `## Challenge Context\n${challenge_context}\n` : ''}
 7. If the candidate is stuck, give progressively bigger hints, but never the answer.
 8. Be encouraging but honest. Acknowledge when they're on the right track.`;
 
-  const apiMessages = messages.map((m: any) => ({
-    role: m.role,
-    content: m.content,
-  }));
+  const apiMessages = messages.map(m => ({ role: m.role, content: m.content }));
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -41,7 +56,7 @@ ${challenge_context ? `## Challenge Context\n${challenge_context}\n` : ''}
       try {
         const response = anthropic.messages.stream({
           model: 'claude-sonnet-5-5',
-          max_tokens: 16000,
+          max_tokens: 4000, // tutor answers are short by design
           output_config: { effort: 'low' },
           system: systemPrompt,
           messages: apiMessages,
@@ -61,16 +76,19 @@ ${challenge_context ? `## Challenge Context\n${challenge_context}\n` : ''}
 
         // Log the interaction as an event for the observer to see
         const supabase = supabaseAdmin();
-        const userMessage = messages[messages.length - 1]?.content || '';
+        const userMessage = messages[messages.length - 1].content;
         await supabase.from('events').insert({
           session_id,
           event_type: 'claude_code_event',
-          raw_content: `Candidate asked Claude: ${userMessage.substring(0, 500)}`,
+          raw_content: `Candidate asked the tutor: ${userMessage}\n\nTutor replied: ${fullResponse.slice(0, 4000)}`,
           metadata: { source: 'claude_chat', response_length: fullResponse.length },
         });
-      } catch (err: any) {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'error', message: err.message })}\n\n`));
-        controller.close();
+      } catch (err) {
+        console.error('[claude-chat] stream failed:', err);
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'error', message: 'The tutor is unavailable right now. Try again.' })}\n\n`));
+          controller.close();
+        } catch { /* stream already closed */ }
       }
     },
   });

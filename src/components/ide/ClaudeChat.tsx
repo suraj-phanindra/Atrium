@@ -13,10 +13,9 @@ interface Message {
 
 interface ClaudeChatProps {
   sessionId: string;
-  challengeDescription?: string;
 }
 
-export default function ClaudeChat({ sessionId, challengeDescription }: ClaudeChatProps) {
+export default function ClaudeChat({ sessionId }: ClaudeChatProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
@@ -56,7 +55,6 @@ export default function ClaudeChat({ sessionId, challengeDescription }: ClaudeCh
         body: JSON.stringify({
           session_id: sessionId,
           messages: newMessages,
-          challenge_context: challengeDescription,
         }),
       });
 
@@ -84,6 +82,7 @@ export default function ClaudeChat({ sessionId, challengeDescription }: ClaudeCh
 
           try {
             const parsed = JSON.parse(data);
+            if (parsed.type === 'error') throw new Error(parsed.message);
             if (parsed.type === 'text') {
               assistantContent += parsed.content;
               setMessages(prev => {
@@ -92,8 +91,8 @@ export default function ClaudeChat({ sessionId, challengeDescription }: ClaudeCh
                 return updated;
               });
             }
-          } catch {
-            // skip malformed
+          } catch (e) {
+            if (data.includes('"type":"error"')) throw e; // a server error, not a malformed line
           }
         }
       }
@@ -109,7 +108,7 @@ export default function ClaudeChat({ sessionId, challengeDescription }: ClaudeCh
     } finally {
       setIsStreaming(false);
     }
-  }, [input, messages, isStreaming, sessionId, challengeDescription]);
+  }, [input, messages, isStreaming, sessionId]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {

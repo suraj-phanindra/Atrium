@@ -562,7 +562,7 @@ export default function CandidatePage() {
             </Allotment>
           </Allotment.Pane>
           <Allotment.Pane minSize={280} preferredSize={360}>
-            <ClaudeChat sessionId={sessionId} challengeDescription={challenge?.description} />
+            <ClaudeChat sessionId={sessionId} />
           </Allotment.Pane>
         </Allotment>
       </div>
