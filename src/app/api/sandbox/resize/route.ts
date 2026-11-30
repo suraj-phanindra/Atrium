@@ -3,18 +3,22 @@ import { getOrReconnectSandbox } from '../create/route';
 export async function POST(req: Request) {
   try {
     const { session_id, cols, rows } = await req.json();
-    if (!session_id || !cols || !rows) {
+    if (typeof session_id !== 'string' || !Number.isInteger(cols) || !Number.isInteger(rows)
+      || cols < 1 || rows < 1 || cols > 1000 || rows > 1000) {
       return Response.json({ error: 'session_id, cols, rows required' }, { status: 400 });
     }
 
     const sandboxInfo = await getOrReconnectSandbox(session_id);
-    if (!sandboxInfo?.capture?.pty?.resize) {
+    if (!sandboxInfo) {
       return Response.json({ error: 'No active sandbox' }, { status: 404 });
     }
 
     await sandboxInfo.capture.pty.resize(cols, rows);
+    sandboxInfo.size = { cols, rows };
+    sandboxInfo.reconnected = false; // the PTY now has the client's real size
     return Response.json({ success: true });
-  } catch (error: any) {
-    return Response.json({ error: error.message }, { status: 500 });
+  } catch (error) {
+    console.error('[sandbox/resize] failed:', error);
+    return Response.json({ error: 'Resize failed' }, { status: 500 });
   }
 }

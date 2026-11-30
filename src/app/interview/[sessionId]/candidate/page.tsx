@@ -22,6 +22,8 @@ export default function CandidatePage() {
   // Session state
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [setupAttempt, setSetupAttempt] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [sandboxReady, setSandboxReady] = useState(false);
   const [sessionEnded, setSessionEnded] = useState(false);
@@ -45,7 +47,9 @@ export default function CandidatePage() {
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [outputVisible, setOutputVisible] = useState(true);
   const outputRef = useRef<OutputPanelRef>(null);
-  const [canSubmit, setCanSubmit] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  // Save/submit failures shown in the status bar; previously they failed silently.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
   // -- File operations --
@@ -124,31 +128,66 @@ export default function CandidatePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sessionId, path: activeTab, content: tabEdited[activeTab] }),
       });
-      if (res.ok) {
-        setTabContents((prev) => ({ ...prev, [activeTab]: tabEdited[activeTab] }));
-        setTabDirty((prev) => ({ ...prev, [activeTab]: false }));
-      }
+      if (!res.ok) throw new Error(`save returned ${res.status}`);
+      setTabContents((prev) => ({ ...prev, [activeTab]: tabEdited[activeTab] }));
+      setTabDirty((prev) => ({ ...prev, [activeTab]: false }));
+      setActionError(null);
     } catch (err) {
       console.error('Failed to save file:', err);
+      setActionError('Save failed. Your changes are still in the editor; try again.');
     } finally {
       setSaving(false);
     }
   }, [sessionId, activeTab, tabDirty, tabEdited]);
 
+  // Saves every dirty tab. Throws if any save fails, so Run and Submit never use stale files.
   const saveAllDirtyFiles = useCallback(async () => {
     const dirtyTabs = openTabs.filter(t => tabDirty[t] && t !== '__CHALLENGE.md');
-    await Promise.all(dirtyTabs.map(async (path) => {
+    const results = await Promise.allSettled(dirtyTabs.map(async (path) => {
       const res = await fetch('/api/sandbox/files', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sessionId, path, content: tabEdited[path] }),
       });
-      if (res.ok) {
-        setTabContents(prev => ({ ...prev, [path]: tabEdited[path] }));
-        setTabDirty(prev => ({ ...prev, [path]: false }));
-      }
+      if (!res.ok) throw new Error(path);
+      setTabContents(prev => ({ ...prev, [path]: tabEdited[path] }));
+      setTabDirty(prev => ({ ...prev, [path]: false }));
     }));
+    const failed = results.filter(r => r.status === 'rejected').length;
+    if (failed) throw new Error(`${failed} file(s) failed to save`);
   }, [openTabs, tabDirty, tabEdited, sessionId]);
+
+  // One submit path: save everything first, and only show "submitted" once the server took it.
+  // 409 means the interview already ended (e.g. the interviewer ended it), which is final too.
+  const submitSolution = useCallback(async () => {
+    if (submitted || submitting) return;
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await saveAllDirtyFiles();
+      const res = await fetch('/api/sandbox/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+      if (!res.ok && res.status !== 409) throw new Error('submit failed');
+      setSubmitted(true);
+    } catch (err) {
+      console.error('Submit failed:', err);
+      setActionError('Submit failed. Your work is saved in the editor; try Submit again.');
+    } finally {
+      setSubmitting(false);
+    }
+  }, [submitted, submitting, saveAllDirtyFiles, sessionId]);
+
+  // Warn before closing or refreshing with unsaved edits.
+  useEffect(() => {
+    const dirty = !submitted && openTabs.some(t => tabDirty[t] && t !== '__CHALLENGE.md');
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [openTabs, tabDirty, submitted]);
 
   const showTerminal = useCallback(() => {
     setTerminalVisible(true);
@@ -192,16 +231,22 @@ export default function CandidatePage() {
   }, [sandboxReady, fetchFileList]);
 
   // -- Load session + create sandbox --
+  // A failed setup shows an error with Retry; it never pretends the sandbox is ready.
   useEffect(() => {
     async function load() {
+      setSetupError(null);
+      setLoading(true);
       try {
         const res = await fetch(`/api/sessions?id=${sessionId}`);
+        if (!res.ok) {
+          setSetupError('This interview link is not valid.');
+          return;
+        }
         const data = await res.json();
         setSession(data);
 
         if (data.status === 'completed') {
           setSessionEnded(true);
-          setLoading(false);
           return;
         }
 
@@ -211,32 +256,35 @@ export default function CandidatePage() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ session_id: sessionId }),
           });
-          if (sandboxRes.ok) {
-            const updatedRes = await fetch(`/api/sessions?id=${sessionId}`);
-            const updated = await updatedRes.json();
-            setSession(updated);
-          } else {
-            console.error('Sandbox creation failed:', await sandboxRes.text());
+          // Re-read either way: a 409 can mean another tab already started it.
+          const updated = await (await fetch(`/api/sessions?id=${sessionId}`)).json();
+          setSession(updated);
+          if (updated.status === 'completed') {
+            setSessionEnded(true);
+            return;
           }
-          // Always mark ready — sandbox may exist from a prior attempt
-          setSandboxReady(true);
-        } else {
-          setSandboxReady(true);
+          if (updated.status !== 'active') {
+            console.error('Sandbox creation failed:', sandboxRes.status);
+            setSetupError('The interview environment could not be started.');
+            return;
+          }
         }
 
-        await fetch('/api/analysis', {
+        setSandboxReady(true);
+        fetch('/api/analysis', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ session_id: sessionId, action: 'start' }),
-        });
+        }).catch(() => {});
       } catch (err) {
         console.error('Failed to load session:', err);
+        setSetupError('Could not reach Atrium. Check your connection.');
       } finally {
         setLoading(false);
       }
     }
     load();
-  }, [sessionId]);
+  }, [sessionId, setupAttempt]);
 
   // -- Open challenge brief as first tab --
   useEffect(() => {
@@ -320,8 +368,26 @@ export default function CandidatePage() {
 
   if (loading) {
     return (
-      <div className="h-screen flex items-center justify-center bg-[#09090b]">
+      <div className="h-screen flex flex-col items-center justify-center gap-3 bg-[#09090b]">
         <Loader2 className="w-8 h-8 text-[#3b82f6] animate-spin" />
+        <p className="text-sm text-[#a1a1aa]">Setting up your environment. This can take a minute.</p>
+      </div>
+    );
+  }
+
+  if (setupError) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-[#09090b]">
+        <div className="text-center max-w-md">
+          <h2 className="text-xl font-semibold text-[#fafafa] mb-2">Something went wrong</h2>
+          <p className="text-[#a1a1aa] text-sm mb-4" role="alert">{setupError}</p>
+          <button
+            onClick={() => setSetupAttempt((n) => n + 1)}
+            className="px-4 py-2 text-sm rounded-md bg-[#3b82f6] text-white hover:bg-[#3b82f6]/90 transition-colors"
+          >
+            Try again
+          </button>
+        </div>
       </div>
     );
   }
@@ -359,7 +425,13 @@ export default function CandidatePage() {
           <button
             onClick={async () => {
               if (!outputVisible) showOutput();
-              await saveAllDirtyFiles();
+              try {
+                await saveAllDirtyFiles();
+              } catch {
+                setActionError('Save failed, so Run was skipped. Try again.');
+                return;
+              }
+              setActionError(null);
               setTimeout(() => outputRef.current?.run(), 0);
             }}
             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border transition-colors bg-[#22c55e]/10 border-[#22c55e]/30 text-[#22c55e] hover:bg-[#22c55e]/20"
@@ -419,25 +491,17 @@ export default function CandidatePage() {
             </button>
           )}
           <button
-            onClick={async () => {
-              if (submitted) return;
-              setSubmitted(true);
-              await fetch('/api/sandbox/submit', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ session_id: sessionId }),
-              });
-            }}
-            disabled={!canSubmit || submitted}
+            onClick={submitSolution}
+            disabled={!sandboxReady || submitted || submitting}
             className={cn(
               'flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-all',
-              canSubmit && !submitted
+              sandboxReady && !submitted && !submitting
                 ? 'bg-[#22c55e]/10 border-[#22c55e]/30 text-[#22c55e] hover:bg-[#22c55e]/20 shadow-[0_0_12px_rgba(34,197,94,0.2)]'
                 : 'bg-[#18181b] border-[#27272a] text-[#52525b] cursor-not-allowed'
             )}
           >
             {submitted ? <CheckCircle className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
-            {submitted ? 'Submitted' : 'Submit'}
+            {submitted ? 'Submitted' : submitting ? 'Submitting...' : 'Submit'}
           </button>
           <div className="flex items-center gap-2 text-[#a1a1aa] ml-2">
             <Clock className="w-3.5 h-3.5" />
@@ -484,8 +548,9 @@ export default function CandidatePage() {
                   <OutputPanel
                     ref={outputRef}
                     sessionId={sessionId}
-                    onCanSubmitChange={setCanSubmit}
-                    onSubmit={() => setSubmitted(true)}
+                    onSubmit={submitSolution}
+                    submitted={submitted}
+                    submitting={submitting}
                   />
                 </Allotment.Pane>
               )}
@@ -502,7 +567,7 @@ export default function CandidatePage() {
         </Allotment>
       </div>
 
-      <StatusBar activeFile={activeTab} dirty={currentDirty} saving={saving} />
+      <StatusBar activeFile={activeTab} dirty={currentDirty} saving={saving} error={actionError} />
 
       {/* Session ended overlay */}
       {(sessionEnded || submitted) && (

@@ -1,18 +1,36 @@
 import { Sandbox } from 'e2b';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase/server';
 
-export async function startActivityCapture(sandbox: Sandbox, sessionId: string) {
+// Resolves once subscribed; rejects on error or after 15s instead of hanging sandbox setup forever.
+function subscribed(channel: RealtimeChannel, ms = 15000) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`realtime subscribe timed out: ${channel.topic}`)), ms);
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') { clearTimeout(timer); resolve(); }
+      else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        clearTimeout(timer);
+        reject(new Error(`realtime ${status}: ${channel.topic}`));
+      }
+    });
+  });
+}
+
+const TERMINAL_FLUSH_MS = 500;
+const TERMINAL_MAX_CHUNK = 64 * 1024;
+
+export async function startActivityCapture(
+  sandbox: Sandbox,
+  sessionId: string,
+  size: { cols: number; rows: number } = { cols: 80, rows: 24 },
+) {
   const supabase = supabaseAdmin();
 
   // File changes go to the candidate page over broadcast (it can't read the events table) on every
   // change, so an open tab refreshes each time. The events-table insert stays throttled to
   // 1 per file per 2 minutes, since it only feeds the observer.
   const filesChannel = supabase.channel(`files:${sessionId}`);
-  await new Promise<void>((resolve) => {
-    filesChannel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') resolve();
-    });
-  });
+  await subscribed(filesChannel);
   const fileEventThrottle = new Map<string, number>();
   const FILE_EVENT_COOLDOWN_MS = 120_000;
 
@@ -34,20 +52,32 @@ export async function startActivityCapture(sandbox: Sandbox, sessionId: string) 
 
   // Create terminal broadcast channel ONCE and subscribe before PTY creation
   const terminalChannel = supabase.channel(`terminal:${sessionId}`);
-  await new Promise<void>((resolve) => {
-    terminalChannel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') resolve();
-    });
-  });
+  await subscribed(terminalChannel);
 
-  // PTY (bidirectional terminal) - debounce DB writes, broadcast immediately
+  // Terminal output is broadcast immediately and logged in chunks: at most one insert per 500ms
+  // while output flows (a fixed schedule, not a debounce that a chatty process could postpone
+  // forever), each capped at the last 64KB so server memory stays bounded.
   let terminalBuffer = '';
-  let flushTimeout: ReturnType<typeof setTimeout> | null = null;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushTerminal = async () => {
+    flushTimer = null;
+    if (!terminalBuffer) return;
+    const raw = terminalBuffer;
+    terminalBuffer = '';
+    const { error } = await supabase.from('events').insert({
+      session_id: sessionId,
+      event_type: 'terminal_output',
+      raw_content: raw,
+    });
+    if (error) console.error('[monitor] terminal_output insert failed:', error.message);
+  };
 
   const handle = await sandbox.pty.create({
-    cols: 80,
-    rows: 24,
+    cols: size.cols,
+    rows: size.rows,
     cwd: '/home/user/project',
+    // The SDK default (60s) kills the shell a minute in; the sandbox's own lifetime bounds it.
+    timeoutMs: 0,
     onData: async (data: Uint8Array) => {
       const text = new TextDecoder().decode(data);
 
@@ -58,19 +88,8 @@ export async function startActivityCapture(sandbox: Sandbox, sessionId: string) 
         payload: { data: text },
       });
 
-      // Debounce DB writes: batch 500ms of output into one event
-      terminalBuffer += text;
-      if (flushTimeout) clearTimeout(flushTimeout);
-      flushTimeout = setTimeout(async () => {
-        if (terminalBuffer) {
-          await supabase.from('events').insert({
-            session_id: sessionId,
-            event_type: 'terminal_output',
-            raw_content: terminalBuffer,
-          });
-          terminalBuffer = '';
-        }
-      }, 500);
+      terminalBuffer = (terminalBuffer + text).slice(-TERMINAL_MAX_CHUNK);
+      if (!flushTimer) flushTimer = setTimeout(flushTerminal, TERMINAL_FLUSH_MS);
     },
   });
 
@@ -81,6 +100,9 @@ export async function startActivityCapture(sandbox: Sandbox, sessionId: string) 
       resize: (cols: number, rows: number) => sandbox.pty.resize(handle.pid, { cols, rows }),
     },
     stop: () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      flushTerminal();
+      sandbox.pty.kill(handle.pid).catch(() => {});
       terminalChannel.unsubscribe();
       filesChannel.unsubscribe();
       watcher.stop();

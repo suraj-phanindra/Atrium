@@ -54,6 +54,7 @@ export function useSessionInsights(sessionId: string) {
     signals: insights.filter(i => i.insight_type === 'signal'),
     copilotQuestions: insights.filter(i => i.insight_type === 'copilot_question'),
     phaseChanges: insights.filter(i => i.insight_type === 'phase_change'),
-    summary: insights.find(i => i.insight_type === 'summary'),
+    // The latest summary wins, so a retried evaluation replaces a failed one.
+    summary: insights.filter(i => i.insight_type === 'summary').at(-1),
   };
 }

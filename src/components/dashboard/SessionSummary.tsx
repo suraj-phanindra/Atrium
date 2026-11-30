@@ -2,6 +2,7 @@
 
 interface SessionSummaryProps {
   summary: any;
+  onRetry?: () => void;
 }
 
 const HIRING_SIGNAL_COLORS: Record<string, { bg: string; text: string }> = {
@@ -13,9 +14,34 @@ const HIRING_SIGNAL_COLORS: Record<string, { bg: string; text: string }> = {
   strong_no: { bg: '#f8717120', text: '#f87171' },
 };
 
-export function SessionSummary({ summary }: SessionSummaryProps) {
+export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
   const content = summary?.content;
   if (!content) return null;
+
+  // No score to show: say plainly what happened rather than rendering 0.0/10.
+  if (content.status === 'no_show' || content.status === 'failed') {
+    return (
+      <div className="mx-6 rounded-xl border border-[#27272a] bg-[#111114] p-6 animate-fade-in">
+        <h2 className="text-lg font-semibold text-[#fafafa] mb-2">
+          {content.status === 'no_show' ? 'Interview not started' : 'Evaluation failed'}
+        </h2>
+        <p className="text-sm text-[#a1a1aa]">{content.one_line_summary}</p>
+        {content.status === 'failed' && (
+          <>
+            <p className="text-xs text-[#71717a] mt-2">The activity timeline below is still accurate; review it directly.</p>
+            {onRetry && (
+              <button
+                onClick={onRetry}
+                className="mt-3 px-3 py-1.5 text-xs rounded-md bg-[#3b82f6]/10 border border-[#3b82f6]/30 text-[#3b82f6] hover:bg-[#3b82f6]/20"
+              >
+                Retry evaluation
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
 
   const hiringColors = HIRING_SIGNAL_COLORS[content.hiring_signal] || { bg: '#18181b', text: '#a1a1aa' };
 

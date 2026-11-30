@@ -44,32 +44,6 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
       term.loadAddon(fitAddon);
       term.open(el);
 
-      // Keystrokes must reach the PTY in order. Separate parallel requests arrive scrambled, so
-      // send one request at a time and batch whatever is typed meanwhile into the next one.
-      // Wired up before the connection setup below so nothing typed during startup is lost
-      // (the Ctrl+L after subscribing redraws the line being typed).
-      let pending = '';
-      let sending = false;
-      const sendInput = async (data: string) => {
-        pending += data;
-        if (sending) return;
-        sending = true;
-        while (pending && !disposed) {
-          const batch = pending;
-          pending = '';
-          await fetch('/api/sandbox/input', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, data: batch }),
-          }).catch(() => {});
-        }
-        sending = false;
-      };
-      const input = term.onData(sendInput);
-      disposers.push(() => input.dispose());
-
-      const supabase = createClient();
-
       // Resize the PTY only when the size actually changes: every resize makes bash redraw its
       // prompt, and a hidden pane measures 0x0.
       let lastSize = '';
@@ -88,6 +62,36 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
         }).catch(() => {});
       };
 
+      // Keystrokes must reach the PTY in order. Separate parallel requests arrive scrambled, so
+      // send one request at a time and batch whatever is typed meanwhile into the next one.
+      // Wired up before the connection setup below so nothing typed during startup is lost
+      // (the Ctrl+L after subscribing redraws the line being typed).
+      let pending = '';
+      let sending = false;
+      const sendInput = async (data: string) => {
+        pending += data;
+        if (sending) return;
+        sending = true;
+        while (pending && !disposed) {
+          const batch = pending;
+          pending = '';
+          const res = await fetch('/api/sandbox/input', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: sessionId, data: batch }),
+          }).catch(() => null);
+          // The server replaced the shell (restart or dead PTY): it starts at the wrong size, so
+          // resend ours even though it hasn't changed on this side.
+          if (res?.ok && (await res.json().catch(() => null))?.reconnected) {
+            lastSize = '';
+            syncSize();
+          }
+        }
+        sending = false;
+      };
+      const input = term.onData(sendInput);
+      disposers.push(() => input.dispose());
+
       // 1. Fit + resize PTY BEFORE subscribing to broadcast.
       //    This triggers SIGWINCH in bash which redraws the prompt.
       //    Since we're not subscribed yet, that noise is discarded
@@ -99,6 +103,7 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
       if (disposed) return dispose();
 
       // 2. NOW subscribe — from this point we only see fresh data
+      const supabase = createClient();
       const channel = supabase
         .channel(`terminal:${sessionId}`)
         .on('broadcast', { event: 'terminal_data' }, ({ payload }) => {
