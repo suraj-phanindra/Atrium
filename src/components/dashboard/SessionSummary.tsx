@@ -81,8 +81,8 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
             <div className={`mt-1 text-sm font-medium ${FINAL_TESTS[content.final_tests]?.color ?? 'text-[#a1a1aa]'}`}>
               {FINAL_TESTS[content.final_tests]?.label ?? content.final_tests}
             </div>
-            {/* Not tamper-proof: the candidate can modify their own environment. */}
-            <div className="text-[10px] text-[#71717a]">Ran in the candidate&apos;s sandbox</div>
+            {/* Pristine tests and environment; the candidate's final code is stored for review. */}
+            <div className="text-[10px] text-[#71717a]">Graded in a fresh sandbox</div>
           </div>
         )}
       </div>

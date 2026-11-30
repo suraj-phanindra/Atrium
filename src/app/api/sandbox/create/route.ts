@@ -3,6 +3,7 @@ import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { startActivityCapture } from '@/lib/e2b/monitor';
 import { startObserverLoop } from '@/lib/agents/observer';
+import { deadlineMs, isPastDeadline, DEADLINE_GRACE_MS } from '@/lib/session/duration';
 
 type Capture = Awaited<ReturnType<typeof startActivityCapture>>;
 export interface SandboxInfo {
@@ -10,6 +11,24 @@ export interface SandboxInfo {
   capture: Capture;
   size?: { cols: number; rows: number }; // last size the client asked for, reused on reconnect
   reconnected?: boolean; // set when a new PTY replaced the old one; the input route reports it once
+  deadline: number | null; // started_at + duration, ms
+}
+
+// Past the time limit (plus grace), every candidate endpoint stops working and the interview is
+// submitted. A timer does it on schedule; the check in getOrReconnectSandbox covers a timer lost to
+// a restart. finalize is imported lazily: it imports this module.
+const deadlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function expire(sessionId: string) {
+  import('@/lib/session/finalize')
+    .then(m => m.finalizeSession(sessionId, 'deadline', { detached: true }))
+    .catch(e => console.error('[sandbox] deadline submit failed:', e));
+}
+function scheduleDeadline(sessionId: string, deadline: number | null) {
+  if (deadline === null || deadlineTimers.has(sessionId)) return;
+  const t = setTimeout(() => { deadlineTimers.delete(sessionId); expire(sessionId); },
+    Math.max(0, deadline + DEADLINE_GRACE_MS - Date.now()));
+  t.unref?.();
+  deadlineTimers.set(sessionId, t);
 }
 
 const activeSandboxes = new Map<string, SandboxInfo>();
@@ -21,18 +40,23 @@ async function reconnectSandbox(sessionId: string, previous?: SandboxInfo): Prom
   const supabase = supabaseAdmin();
   const { data: session } = await supabase
     .from('sessions')
-    .select('sandbox_id, status')
+    .select('sandbox_id, status, started_at, duration_minutes')
     .eq('id', sessionId)
     .single();
 
   if (!session?.sandbox_id || session.status !== 'active') return null;
+  if (isPastDeadline(session)) {
+    expire(sessionId);
+    return null;
+  }
 
   previous?.capture?.stop();
   try {
     const sandbox = await Sandbox.connect(session.sandbox_id);
     const capture = await startActivityCapture(sandbox, sessionId, previous?.size);
-    const info: SandboxInfo = { sandbox, capture, size: previous?.size, reconnected: true };
+    const info: SandboxInfo = { sandbox, capture, size: previous?.size, reconnected: true, deadline: deadlineMs(session) };
     activeSandboxes.set(sessionId, info);
+    scheduleDeadline(sessionId, info.deadline);
     // After a restart the observer loop is gone too; start it again (idempotent).
     startObserverLoop(sessionId).catch(e => console.error('[sandbox] observer restart failed:', e));
     return info;
@@ -55,7 +79,13 @@ function reconnectOnce(sessionId: string, previous?: SandboxInfo) {
 // reconnecting requires status 'active', so every caller is implicitly status-guarded.
 export async function getOrReconnectSandbox(sessionId: string): Promise<SandboxInfo | null> {
   const existing = activeSandboxes.get(sessionId);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.deadline !== null && Date.now() >= existing.deadline + DEADLINE_GRACE_MS) {
+      expire(sessionId);
+      return null;
+    }
+    return existing;
+  }
   return reconnectOnce(sessionId);
 }
 
@@ -120,16 +150,19 @@ async function createSandbox(session_id: string): Promise<Response> {
 
     // Only a still-pending session becomes active; if the interviewer ended it meanwhile, this
     // matches nothing and the new sandbox is killed below.
+    const startedAt = new Date().toISOString();
     const { data: started } = await supabase.from('sessions').update({
       sandbox_id: sandboxId,
       status: 'active',
-      started_at: new Date().toISOString(),
+      started_at: startedAt,
     }).eq('id', session_id).eq('status', 'pending').select('id').maybeSingle();
     if (!started) {
       capture.stop();
       throw new Error('session left pending while the sandbox was being created');
     }
-    activeSandboxes.set(session_id, { sandbox, capture });
+    const deadline = deadlineMs({ started_at: startedAt, duration_minutes: session.duration_minutes });
+    activeSandboxes.set(session_id, { sandbox, capture, deadline });
+    scheduleDeadline(session_id, deadline);
     created = null;
 
     await supabase.from('events').insert({

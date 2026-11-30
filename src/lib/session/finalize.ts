@@ -7,8 +7,10 @@ import { SUMMARY_SYSTEM, SUMMARY_USER } from '@/lib/agents/prompts';
 import { activeSandboxes } from '@/app/api/sandbox/create/route';
 import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { isTestFile } from '@/lib/e2b/testFiles';
+import { classifyProjectFile, MANIFEST } from './gradingFiles';
 import { exec, testStatusOf, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
 import { normalizeSummary } from './score';
+import { isPastDeadline } from './duration';
 
 const anthropic = new Anthropic();
 
@@ -17,9 +19,10 @@ export type EndedBy = 'candidate' | 'interviewer' | 'deadline';
 // The one way an interview ends: candidate Submit, interviewer End, or the deadline.
 // 1. Atomically claim the session (status -> completed). A second submit/end, or submit racing
 //    end, loses the claim and gets 409, so everything below happens exactly once.
-// 2. Snapshot the candidate's source files, then kill their sandbox.
+// 2. Snapshot the candidate's project and store it, then kill their sandbox.
 // 3. After the response: grade in a fresh sandbox, then write the summary.
-export async function finalizeSession(sessionId: string, endedBy: EndedBy) {
+// detached: called from a timer or a fire-and-forget path, where after() can't be relied on.
+export async function finalizeSession(sessionId: string, endedBy: EndedBy, opts?: { detached?: boolean }) {
   const supabase = supabaseAdmin();
   const claimable = endedBy === 'interviewer' ? ['active', 'pending'] : ['active'];
 
@@ -56,30 +59,37 @@ export async function finalizeSession(sessionId: string, endedBy: EndedBy) {
   if (!sandbox && session.sandbox_id) {
     try { sandbox = await Sandbox.connect(session.sandbox_id); } catch { sandbox = null; }
   }
-  let source: Record<string, string> | null = null;
+  let snapshot: Snapshot | null = null;
   if (sandbox) {
-    try { source = await snapshotSource(sandbox); } catch (e) { console.error('[finalize] snapshot failed:', e); }
+    try { snapshot = await snapshotProject(sandbox); } catch (e) { console.error('[finalize] snapshot failed:', e); }
     try { await sandbox.kill(); } catch (e) { console.error('[finalize] sandbox kill failed:', e); }
   }
-  await supabase.from('events').insert({
+  // The final code is stored before anything else, so a restart during grading loses nothing:
+  // the retry route re-grades from this event.
+  const { error: endError } = await supabase.from('events').insert({
     session_id: sessionId,
     event_type: 'session_end',
     raw_content: endedBy === 'deadline' ? 'Time limit reached; work submitted automatically' : 'Interview session ended',
-    metadata: { ended_by: endedBy },
+    metadata: { ended_by: endedBy, files: snapshot?.files ?? null, not_copied: snapshot?.notCopied ?? [] },
   });
+  if (endError) console.error('[finalize] session_end insert failed:', endError.message);
 
-  after(() => gradeAndSummarize(sessionId, session, source, endedBy));
+  runAfterResponse(() => gradeAndSummarize(sessionId, session, snapshot, endedBy), opts?.detached);
   return { claimed: true as const };
+}
+
+// after() only works inside a request; the deadline timer calls finalize outside one.
+function runAfterResponse(fn: () => Promise<void>, detached = false) {
+  const direct = () => { fn().catch(e => console.error('[finalize] background work failed:', e)); };
+  if (detached) return direct();
+  try { after(fn); } catch { direct(); }
 }
 
 // Lazy deadline: the candidate's status poll (every 5s) and the dashboard feed (every 2s) call
 // this. The grace period lets the candidate's own auto-submit, which saves unsaved edits first,
 // get there before the server ends it.
-const DEADLINE_GRACE_MS = 60_000;
 export async function enforceDeadline(s: { id: string; status: string; started_at: string | null; duration_minutes: number | null }) {
-  if (s.status !== 'active' || !s.started_at) return false;
-  const deadline = new Date(s.started_at).getTime() + (s.duration_minutes ?? 45) * 60_000;
-  if (Date.now() < deadline + DEADLINE_GRACE_MS) return false;
+  if (s.status !== 'active' || !isPastDeadline(s)) return false;
   try {
     return (await finalizeSession(s.id, 'deadline')).claimed; // concurrent pollers: one claim wins
   } catch (e) {
@@ -88,38 +98,48 @@ export async function enforceDeadline(s: { id: string; status: string; started_a
   }
 }
 
-const SOURCE_FILE = /\.(py|js|jsx|ts|tsx|mjs|cjs)$/;
-const SAFE_PATH = /^\w[\w.\-/]*$/; // plain names only: these paths are reused in the grading sandbox
-const NEVER_COPY = /(^|\/)(conftest|sitecustomize|usercustomize)\.py$/;
+interface Snapshot { files: Record<string, string>; notCopied: string[] }
 
-// The candidate's code when the interview ended: source files only. Tests, configs and
-// dependency manifests always come from the challenge as written.
-async function snapshotSource(sandbox: Sandbox): Promise<Record<string, string>> {
+// The candidate's project when the interview ended: every text file except tests and test
+// config, which always come from the challenge as written. Anything skipped is listed, so the
+// report can say what the grade did not include.
+async function snapshotProject(sandbox: Sandbox): Promise<Snapshot> {
   const list = await exec(
     sandbox,
-    'cd /home/user/project && find . -type f -size -200k -not -path "*/node_modules/*" -not -path "*/.*" | head -300',
+    `cd /home/user/project && find . -type f -not -path "*/node_modules/*" -not -path "*/.*" -printf '%s %P\\n' | head -500`,
     10_000,
   );
   const files: Record<string, string> = {};
-  for (const rel of list.stdout.split('\n').map(l => l.replace(/^\.\//, '')).filter(Boolean)) {
-    if (!SOURCE_FILE.test(rel) || !SAFE_PATH.test(rel) || rel.includes('..') || isTestFile(rel) || NEVER_COPY.test(rel)) continue;
-    files[rel] = await sandbox.files.read(`/home/user/project/${rel}`);
+  const notCopied: string[] = [];
+  for (const line of list.stdout.split('\n').filter(Boolean)) {
+    const space = line.indexOf(' ');
+    const size = Number(line.slice(0, space));
+    const rel = line.slice(space + 1);
+    const kind = classifyProjectFile(rel, size);
+    if (kind === 'pristine') continue; // always from the challenge
+    if (kind === 'skip') { notCopied.push(rel); continue; }
+    const text = await sandbox.files.read(`/home/user/project/${rel}`);
+    if (text.includes('\u0000') || text.includes('\uFFFD')) { notCopied.push(rel); continue; } // binary
+    files[rel] = text;
   }
-  return files;
+  return { files, notCopied };
 }
 
 // Grading never runs where the candidate worked: they have sudo there and can change the tests.
-// A fresh sandbox gets the challenge files as written, with the candidate's source on top.
-async function gradeInFreshSandbox(challenge: any, source: Record<string, string>) {
-  const testCmd = detectTestCommand(challenge?.generated_files || {});
-  if (!testCmd) return { status: 'not_run' as TestStatus, output: 'This challenge has no tests.' };
+// A fresh sandbox gets the challenge files as written, with the candidate's files on top.
+async function gradeInFreshSandbox(challenge: any, files: Record<string, string>) {
+  const original: Record<string, string> = challenge?.generated_files || {};
+  const testCmd = detectTestCommand(original);
+  if (!testCmd || !Object.keys(original).some(isTestFile)) {
+    return { status: 'not_run' as TestStatus, output: 'This challenge has no tests.' };
+  }
   let sb: Sandbox | null = null;
   try {
-    ({ sandbox: sb } = await createInterviewSandbox(
-      { ...challenge.generated_files, ...source },
-      challenge.description || '',
-      10 * 60_000,
-    ));
+    const graded = Object.fromEntries(Object.entries(files).filter(([path]) => !MANIFEST.test(path)));
+    ({ sandbox: sb } = await createInterviewSandbox({ ...original, ...graded }, challenge.description || '', 10 * 60_000));
+    // pytest exits 5 and jest 1 when they find no tests: that is "not run", not "failed".
+    const present = await exec(sb, 'ls /home/user/project/.atrium_tests/ 2>/dev/null | head -1', 5000);
+    if (!present.stdout.trim()) return { status: 'not_run' as TestStatus, output: 'No tests were found to run.' };
     const r = await exec(sb, testCmd, 120_000);
     return {
       status: testStatusOf(r),
@@ -130,28 +150,50 @@ async function gradeInFreshSandbox(challenge: any, source: Record<string, string
   }
 }
 
-async function gradeAndSummarize(sessionId: string, session: any, source: Record<string, string> | null, endedBy: EndedBy) {
+async function gradeAndSummarize(sessionId: string, session: any, snapshot: Snapshot | null, endedBy: EndedBy) {
   const supabase = supabaseAdmin();
   const challenge = session.challenges;
   let status: TestStatus = 'not_run';
   let output = 'The final code could not be read from the sandbox, so the tests did not run.';
-  if (source) {
+  if (snapshot) {
     try {
-      ({ status, output } = await gradeInFreshSandbox(challenge, source));
+      ({ status, output } = await gradeInFreshSandbox(challenge, snapshot.files));
     } catch (e) {
       console.error('[finalize] grading failed:', e);
       output = 'The grading sandbox failed, so the tests did not run.';
     }
+    const original: Record<string, string> = challenge?.generated_files || {};
+    const changedManifests = Object.keys(snapshot.files).filter(p => MANIFEST.test(p) && snapshot.files[p] !== original[p]);
+    const notes = [
+      snapshot.notCopied.length && `Not included in grading (binary, too large or unusual name): ${snapshot.notCopied.join(', ')}`,
+      changedManifests.length && `Dependency changes not applied in grading (the challenge's versions were used): ${changedManifests.join(', ')}`,
+    ].filter(Boolean);
+    if (notes.length) output = `${notes.join('\n')}\n\n${output}`;
   }
   const { error } = await supabase.from('events').insert({
     session_id: sessionId,
     event_type: 'submission',
     raw_content: output.slice(-20000),
-    metadata: { test_status: status, ended_by: endedBy, files: source },
+    metadata: { test_status: status, ended_by: endedBy, graded_in: 'fresh_sandbox', not_copied: snapshot?.notCopied ?? [] },
   });
   if (error) console.error('[finalize] submission event insert failed:', error.message);
 
   await writeSummary(sessionId, session, challenge, session.rubrics);
+}
+
+// Retry for a lost or failed evaluation: if grading never recorded a result (e.g. a deploy
+// restarted the server mid-grade), grade again from the stored snapshot, then summarize.
+export async function retryEvaluation(sessionId: string, session: any) {
+  const supabase = supabaseAdmin();
+  const [{ data: submission }, { data: end }] = await Promise.all([
+    supabase.from('events').select('id').eq('session_id', sessionId).eq('event_type', 'submission').limit(1).maybeSingle(),
+    supabase.from('events').select('metadata').eq('session_id', sessionId).eq('event_type', 'session_end')
+      .order('id', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  if (submission) return writeSummary(sessionId, session, session.challenges, session.rubrics);
+  const files = end?.metadata?.files;
+  const snapshot = files ? { files, notCopied: end.metadata.not_copied ?? [] } : null;
+  return gradeAndSummarize(sessionId, session, snapshot, end?.metadata?.ended_by ?? 'interviewer');
 }
 
 // Also used to retry a failed or lost evaluation (POST /api/sessions/[id]/summary).

@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { supabaseAdmin } from '@/lib/supabase/server';
+import { isPastDeadline } from '@/lib/session/duration';
 
 const anthropic = new Anthropic({
   apiKey: process.env.CANDIDATE_ANTHROPIC_KEY,
@@ -33,8 +34,8 @@ export async function POST(req: Request) {
   // The challenge text comes from the database: taking it from the browser let a candidate
   // rewrite the tutor's instructions.
   const { data: session } = await supabaseAdmin()
-    .from('sessions').select('status, challenges(description)').eq('id', session_id).maybeSingle();
-  if (session?.status !== 'active') {
+    .from('sessions').select('status, started_at, duration_minutes, challenges(description)').eq('id', session_id).maybeSingle();
+  if (session?.status !== 'active' || isPastDeadline(session)) {
     return Response.json({ error: 'No active interview session' }, { status: 403 });
   }
   const challenge_context = (session as any).challenges?.description as string | undefined;

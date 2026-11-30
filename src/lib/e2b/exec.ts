@@ -31,11 +31,17 @@ export function testStatusOf(r: ExecResult | null): TestStatus {
   return r.exitCode === 0 ? 'passed' : 'failed';
 }
 
+// pytest without letting the project shadow it: `python -m pytest` puts the project first on
+// sys.path, so a candidate's pytest.py or _pytest/ replaced the runner, and a pyproject.toml with
+// addopts = "--co" made it collect without running (all three passed a wrong solution). Here the
+// project goes on sys.path last, after pytest is loaded, and project config files are ignored.
+const PYTEST = `python -c "import os, sys; cwd = os.getcwd(); sys.path = [p for p in sys.path if p not in ('', '.', cwd)]; import pytest; sys.path.append(cwd); sys.exit(pytest.main(['-c', '/dev/null', '--rootdir', cwd, '-p', 'no:cacheprovider', '-v', '.atrium_tests/']))"`;
+
 // Shared by Run and by finalizeSession, so both run the same suite.
 export function detectTestCommand(generatedFiles: Record<string, string>): string | null {
   const filenames = Object.keys(generatedFiles);
   if (filenames.some(f => f.endsWith('.py'))) {
-    return 'cd /home/user/project && python -m pytest .atrium_tests/ -v 2>&1';
+    return `cd /home/user/project && ${PYTEST} 2>&1`;
   }
   if (filenames.some(f => f.match(/\.(ts|tsx|js|jsx)$/))) {
     return 'cd /home/user/project && npx jest --roots .atrium_tests/ 2>&1';

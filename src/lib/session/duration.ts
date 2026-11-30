@@ -7,3 +7,16 @@ export function clampDuration(minutes: unknown): number {
   const n = Math.round(Number(minutes));
   return Number.isFinite(n) && n > 0 ? Math.min(MAX_DURATION_MINUTES, Math.max(10, n)) : 45;
 }
+
+// The candidate's own auto-submit (which saves unsaved edits first) gets this long before the
+// server ends the interview itself.
+export const DEADLINE_GRACE_MS = 60_000;
+
+export function deadlineMs(s: { started_at: string | null; duration_minutes: number | null }): number | null {
+  return s.started_at ? new Date(s.started_at).getTime() + (s.duration_minutes ?? 45) * 60_000 : null;
+}
+
+export function isPastDeadline(s: { started_at: string | null; duration_minutes: number | null }, now = Date.now()) {
+  const d = deadlineMs(s);
+  return d !== null && now >= d + DEADLINE_GRACE_MS;
+}
