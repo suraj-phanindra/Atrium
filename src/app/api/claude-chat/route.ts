@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { supabaseAdmin } from '@/lib/supabase/server';
+import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 
 const anthropic = new Anthropic({
   apiKey: process.env.CANDIDATE_ANTHROPIC_KEY,
@@ -7,6 +7,11 @@ const anthropic = new Anthropic({
 
 export async function POST(req: Request) {
   const { session_id, messages, challenge_context } = await req.json();
+
+  // The tutor bills CANDIDATE_ANTHROPIC_KEY and has no passkey, so only serve live interviews.
+  if (!(await sessionHasStatus(session_id, 'active'))) {
+    return Response.json({ error: 'No active interview session' }, { status: 403 });
+  }
 
   const systemPrompt = `You are a helpful AI tutor embedded in a coding challenge environment.
 

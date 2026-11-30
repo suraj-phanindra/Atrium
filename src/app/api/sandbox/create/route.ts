@@ -1,5 +1,5 @@
 import { Sandbox } from 'e2b';
-import { supabaseAdmin } from '@/lib/supabase/server';
+import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { startActivityCapture } from '@/lib/e2b/monitor';
 
@@ -44,6 +44,9 @@ export async function forceReconnectSandbox(sessionId: string): Promise<any | nu
 export async function POST(req: Request) {
   try {
     const { session_id } = await req.json();
+    if (!(await sessionHasStatus(session_id, 'pending'))) {
+      return Response.json({ error: 'Interview is not waiting for a sandbox' }, { status: 409 });
+    }
     const supabase = supabaseAdmin();
 
     const { data: session, error: sessionError } = await supabase

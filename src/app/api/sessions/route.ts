@@ -1,4 +1,6 @@
+import { cookies } from 'next/headers';
 import { supabaseAdmin } from '@/lib/supabase/server';
+import { PASSKEY_COOKIE, isUnlocked } from '@/lib/passkey';
 
 export async function GET(req: Request) {
   const supabase = supabaseAdmin();
@@ -13,6 +15,20 @@ export async function GET(req: Request) {
       .single();
 
     if (error) return Response.json({ error: error.message }, { status: 404 });
+
+    // Candidates load this too. Without the interviewer passkey, return only what the candidate
+    // page shows: no solution hints, expected bugs, rubric, resume or JD.
+    if (!(await isUnlocked((await cookies()).get(PASSKEY_COOKIE)?.value))) {
+      const c = data.challenges;
+      return Response.json({
+        id: data.id,
+        status: data.status,
+        duration_minutes: data.duration_minutes,
+        started_at: data.started_at,
+        ended_at: data.ended_at,
+        challenges: c ? { title: c.title, description: c.description } : null,
+      });
+    }
     return Response.json(data);
   }
 

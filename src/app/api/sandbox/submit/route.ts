@@ -1,7 +1,7 @@
 import { Sandbox } from 'e2b';
 import Anthropic from '@anthropic-ai/sdk';
 import { getOrReconnectSandbox, activeSandboxes } from '../create/route';
-import { supabaseAdmin } from '@/lib/supabase/server';
+import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 import { stopObserverLoop } from '@/lib/agents/observer';
 import { SUMMARY_SYSTEM, SUMMARY_USER } from '@/lib/agents/prompts';
 
@@ -12,6 +12,9 @@ export async function POST(req: Request) {
     const { session_id } = await req.json();
     if (!session_id) {
       return Response.json({ error: 'session_id required' }, { status: 400 });
+    }
+    if (!(await sessionHasStatus(session_id, 'active'))) {
+      return Response.json({ error: 'No active interview session' }, { status: 403 });
     }
 
     const supabase = supabaseAdmin();
