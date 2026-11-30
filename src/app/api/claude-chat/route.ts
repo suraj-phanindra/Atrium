@@ -35,8 +35,9 @@ ${challenge_context ? `## Challenge Context\n${challenge_context}\n` : ''}
     async start(controller) {
       try {
         const response = anthropic.messages.stream({
-          model: 'claude-sonnet-4-5-20250929',
-          max_tokens: 2048,
+          model: 'claude-sonnet-5-5',
+          max_tokens: 16000,
+          output_config: { effort: 'low' },
           system: systemPrompt,
           messages: apiMessages,
         });

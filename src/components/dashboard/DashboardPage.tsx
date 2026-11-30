@@ -136,7 +136,7 @@ export function DashboardPage({ session }: DashboardPageProps) {
                 <Loader2 className="w-5 h-5 text-[#3b82f6] animate-spin" />
                 <div>
                   <span className="text-sm font-medium text-[#fafafa]">Generating interview report...</span>
-                  <span className="text-xs text-[#71717a] ml-2">Opus 4.6 is analyzing the session</span>
+                  <span className="text-xs text-[#71717a] ml-2">Opus 5.5 is analyzing the session</span>
                 </div>
               </div>
             )}

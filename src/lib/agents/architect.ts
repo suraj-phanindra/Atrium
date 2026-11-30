@@ -121,7 +121,7 @@ export async function handleToolCall(
     case 'generate_challenge': {
       const { role_level, tech_stack, focus_areas, scenario_description, difficulty, num_bugs, sdk_docs_content, job_description_text, resume_text } = input;
 
-      // Use a second Opus 4.6 call to generate the actual challenge code
+      // Use a second Opus 5.5 call to generate the actual challenge code
       const generationPrompt = `Generate a realistic buggy codebase for a coding interview challenge.
 
 Role Level: ${role_level}
@@ -170,11 +170,12 @@ Requirements:
 Respond with ONLY the JSON object. No wrapping, no explanation.`;
 
       try {
-        const response = await anthropic.messages.create({
-          model: 'claude-opus-4-6',
-          max_tokens: 16000,
+        const response = await anthropic.messages.stream({
+          model: 'claude-opus-5-5',
+          max_tokens: 64000,
+          output_config: { effort: 'medium' },
           messages: [{ role: 'user', content: generationPrompt }],
-        });
+        }).finalMessage();
 
         const textBlock = response.content.find(b => b.type === 'text');
         const responseText = textBlock ? textBlock.text : '';

@@ -8,8 +8,8 @@ primary_region = 'sjc'
 
 [build]
   [build.args]
-    NEXT_PUBLIC_SUPABASE_URL = "https://fetauevrmimlaeketinr.supabase.co"
-    NEXT_PUBLIC_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZldGF1ZXZybWltbGFla2V0aW5yIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzExMDIxMzIsImV4cCI6MjA4NjY3ODEzMn0.1184MIm_l62YUHPsqoW4cTieLf_i2fB6j1o7MU1hCY8"
+    NEXT_PUBLIC_SUPABASE_URL = "https://dgjhaqmcoomoacehuzri.supabase.co"
+    NEXT_PUBLIC_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRnamhhcW1jb29tb2FjZWh1enJpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI3NjI3ODYsImV4cCI6MjA5ODMzODc4Nn0.fvjyZxWrvGmL2fw2WsmwHf4ydukRIPP1t3clSbN4cAg"
     NEXT_PUBLIC_APP_URL = "https://atrium.fly.dev"
 
 [http_service]

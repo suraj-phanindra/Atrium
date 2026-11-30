@@ -50,8 +50,9 @@ export async function POST(req: Request) {
 
           // Use streaming API for real-time token delivery
           const response = anthropic.messages.stream({
-            model: 'claude-opus-4-6',
-            max_tokens: 4096,
+            model: 'claude-opus-5-5',
+            max_tokens: 64000,
+            output_config: { effort: 'medium' },
             system: systemPrompt,
             messages: currentMessages,
             tools: ARCHITECT_TOOLS,

@@ -69,13 +69,14 @@ export async function POST(
       ? Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000)
       : 0;
 
-    // Generate summary with Opus 4.6 — fallback on failure so dashboard always transitions
+    // Generate summary with Opus 5.5 — fallback on failure so dashboard always transitions
     let summaryContent;
     try {
       console.log('[end] Generating summary for session', sessionId);
       const response = await anthropic.messages.create({
-        model: 'claude-opus-4-6',
-        max_tokens: 3000,
+        model: 'claude-opus-5-5',
+        max_tokens: 16000,
+        output_config: { effort: 'medium' },
         system: SUMMARY_SYSTEM,
         messages: [{
           role: 'user',

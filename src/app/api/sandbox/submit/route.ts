@@ -108,8 +108,9 @@ export async function POST(req: Request) {
     try {
       console.log('[submit] Generating summary for session', session_id);
       const response = await anthropic.messages.create({
-        model: 'claude-opus-4-6',
-        max_tokens: 3000,
+        model: 'claude-opus-5-5',
+        max_tokens: 16000,
+        output_config: { effort: 'medium' },
         system: SUMMARY_SYSTEM,
         messages: [{
           role: 'user',

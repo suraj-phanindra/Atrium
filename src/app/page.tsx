@@ -20,7 +20,7 @@ export default function HomePage() {
           <div className="relative z-10 max-w-3xl">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#fb923c]/10 border border-[#fb923c]/20 text-[#a1a1aa] text-xs font-medium mb-8">
               <span className="w-2 h-2 rounded-full bg-[#fb923c] animate-pulse shadow-[0_0_8px_2px_rgba(251,146,60,0.5)]" />
-              Powered by <span className="text-[#fb923c] font-semibold">Opus 4.6</span>
+              Powered by <span className="text-[#fb923c] font-semibold">Opus 5.5</span>
             </div>
 
             <h1 className="text-5xl md:text-6xl font-bold tracking-tight text-[#fafafa] mb-6 leading-[1.1]">
