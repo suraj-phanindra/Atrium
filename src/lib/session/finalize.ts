@@ -215,9 +215,13 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
 
   // The latest 200 events (the end of the session, including the submission), oldest first.
   // Earlier summaries are left out, so a retry is judged on the evidence alone.
-  const [{ data: recentEvents }, { data: allInsights }] = await Promise.all([
+  // Tutor exchanges are fetched separately and in full: in the 200 truncated entries above, terminal
+  // output crowds them out and the 200-character cut drops the tutor's reply.
+  const [{ data: recentEvents }, { data: allInsights }, { data: tutorChats }] = await Promise.all([
     supabase.from('events').select('*').eq('session_id', sessionId).order('id', { ascending: false }).limit(200),
     supabase.from('insights').select('*').eq('session_id', sessionId).neq('insight_type', 'summary').order('id', { ascending: true }),
+    supabase.from('events').select('raw_content').eq('session_id', sessionId)
+      .eq('event_type', 'claude_code_event').eq('metadata->>source', 'claude_chat').order('id', { ascending: true }).limit(100),
   ]);
   const events = (recentEvents || []).reverse();
 
@@ -236,7 +240,8 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
           rubric?.criteria || [],
           events,
           allInsights || [],
-          durationSeconds
+          durationSeconds,
+          tutorChats || [],
         ),
       }],
     });

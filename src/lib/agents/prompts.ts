@@ -205,7 +205,8 @@ export const SUMMARY_USER = (
   rubricCriteria: any[],
   allEvents: any[],
   allInsights: any[],
-  durationSeconds: number
+  durationSeconds: number,
+  tutorChats: any[] = [],
 ) => `
 **Challenge:** ${challengeDescription}
 **Expected Bugs:** ${JSON.stringify(expectedBugs)}
@@ -213,6 +214,9 @@ export const SUMMARY_USER = (
 **Duration:** ${Math.floor(durationSeconds / 60)} minutes
 **Activity Timeline:**
 ${fenced(allEvents.slice(-200).map(e => `[${e.event_type}] ${e.raw_content.substring(0, 200)}`).join('\n'))}
+**AI tutor conversations (every exchange in full, oldest first; score "AI Tutor Usage" from these):**
+${tutorChats.length ? fenced(tutorChats.map((e, i) => `--- Exchange ${i + 1} ---\n${e.raw_content.slice(0, 4000)}`).join('\n\n').slice(0, 60000)) : 'The candidate did not use the tutor.'}
+
 **Insights (live observer notes, derived from candidate activity):**
 ${fenced(allInsights.map(i => `[${i.insight_type}] ${JSON.stringify(i.content).substring(0, 200)}`).join('\n'))}
 
