@@ -1,9 +1,12 @@
 import { startObserverLoop, stopObserverLoop, runObserverCycle } from '@/lib/agents/observer';
-import { supabaseAdmin } from '@/lib/supabase/server';
+import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 
 export async function POST(req: Request) {
   try {
     const { session_id, action } = await req.json();
+    if (action !== 'stop' && !(await sessionHasStatus(session_id, 'active'))) {
+      return Response.json({ error: 'No active interview session' }, { status: 403 });
+    }
 
     if (action === 'start') {
       await startObserverLoop(session_id);
