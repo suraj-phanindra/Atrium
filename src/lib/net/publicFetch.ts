@@ -1,4 +1,4 @@
-import { BlockList, type LookupFunction } from 'node:net';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
 import { get as httpsGet } from 'node:https';
 
@@ -34,6 +34,10 @@ export function getPublic(url: string): Promise<{ status: number; location?: str
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     if (u.protocol !== 'https:') return reject(new Error('Only https URLs can be fetched'));
+    // Node skips the lookup hook for IP-literal hosts, so check those here.
+    const literal = u.hostname.replace(/^\[|\]$/g, '');
+    const family = isIP(literal);
+    if (family && isPrivate(literal, family)) return reject(new Error(`blocked non-public address for ${literal}`));
     const req = httpsGet(u, { lookup: guardedLookup, headers: { 'User-Agent': 'Atrium/1.0' }, timeout: 15000 }, res => {
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400 && res.headers.location) {

@@ -13,8 +13,10 @@ const blocked = [
   'https://[64:ff9b::7f00:1]/',       // NAT64 of 127.0.0.1
   'https://127.0.0.1.nip.io/',        // public name -> private address
 ];
+// Must fail with the guard's own error: a refused connection would also reject, and would hide
+// a guard that never ran.
 for (const url of blocked) {
-  await assert.rejects(getPublic(url), `${url} should be blocked`);
+  await assert.rejects(getPublic(url), (e: Error) => /^(blocked non-public address|Only https)/.test(e.message), `${url} should be blocked by the guard`);
 }
 const ok = await getPublic('https://example.com/');
 assert.equal(ok.status, 200);
