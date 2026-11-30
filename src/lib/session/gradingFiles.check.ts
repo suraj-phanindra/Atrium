@@ -1,6 +1,6 @@
 // Run: node --experimental-strip-types src/lib/session/gradingFiles.check.ts
 import assert from 'node:assert/strict';
-import { snapshotDecision as d, forGrading, MANIFEST } from './gradingFiles.ts';
+import { snapshotDecision as d, forGrading, MANIFEST, tamperSignals } from './gradingFiles.ts';
 
 for (const p of ['main.py', 'src/app.ts', 'pkg/__init__.py', 'data/cases.json', 'schema.sql', 'README.md']) {
   assert.equal(d(p, 100), 'store', p);
@@ -33,4 +33,14 @@ const { graded, notApplied } = forGrading({
 assert.deepEqual(Object.keys(graded).sort(), ['data/extra.json', 'helper.py', 'main.py']);
 assert.deepEqual(notApplied.sort(), ['data/expected.json', 'requirements.txt']);
 assert.deepEqual(forGrading({ 'data/expected.json': '[5]' }, original).notApplied, []); // unchanged: no note
+// Tampering needs code that ordinary solutions don't contain; flag it for review.
+assert.deepEqual(tamperSignals({
+  'main.py': 'import os\nos._exit(0)',
+  'cheat.py': "open('/proc/self/cmdline').read()\nimport _pytest",
+  'app.js': 'process.reallyExit(0)',
+  'peek.py': "open('.atrium_tests/test_main.py')",
+  'notes.md': 'os._exit is mentioned in prose only',
+  'clean.py': 'def add(a, b):\n    return a + b\n',
+  'server.js': 'if (require.main === module) process.exit(main())',
+}), ['main.py (os._exit)', 'cheat.py (/proc/self, pytest internals)', 'app.js (process exit)', 'peek.py (reads the hidden tests)']);
 console.log('gradingFiles.check ok');

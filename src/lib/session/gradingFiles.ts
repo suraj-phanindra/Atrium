@@ -41,3 +41,27 @@ export function forGrading(files: Record<string, string>, original: Record<strin
   }
   return { graded, notApplied };
 }
+
+// Candidate code runs inside the test process, so it can still forge a result (e.g. read the report
+// path from /proc/self/cmdline, write a fake report, and exit). That can't be prevented without
+// separating the harness from the code under test, but it needs code that ordinary solutions never
+// contain. Flag it for the interviewer to review in the stored snapshot.
+const TAMPER_PATTERNS: [RegExp, string][] = [
+  [/\bos\._exit\b/, 'os._exit'],
+  [/\/proc\/self/, '/proc/self'],
+  [/\b_pytest\b|\bpytest_(runtest|sessionfinish|collection|configure|terminal_summary)\w*/, 'pytest internals'],
+  [/sys\.modules\s*\[\s*['"](pytest|_pytest|pluggy)/, 'replaces the test runner module'],
+  [/junit|outputFile|testResults/i, 'test report'],
+  [/process\.reallyExit|process\.kill\(\s*process\.pid/, 'process exit'],
+  [/\.atrium_tests/, 'reads the hidden tests'],
+];
+
+export function tamperSignals(files: Record<string, string>): string[] {
+  const flags: string[] = [];
+  for (const [path, text] of Object.entries(files)) {
+    if (!SOURCE.test(path)) continue;
+    const hits = TAMPER_PATTERNS.filter(([re]) => re.test(text)).map(([, label]) => label);
+    if (hits.length) flags.push(`${path} (${hits.join(', ')})`);
+  }
+  return flags;
+}

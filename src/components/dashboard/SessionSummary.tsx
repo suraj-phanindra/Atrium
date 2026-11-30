@@ -86,6 +86,12 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
           </div>
         )}
       </div>
+      {/* Code that can interfere with the test runner: check the final code before trusting a pass. */}
+      {content.review_flags?.length > 0 && (
+        <div role="alert" className="mb-6 rounded-lg border border-[#fb923c]/30 bg-[#fb923c]/[0.06] px-4 py-3 text-xs text-[#fb923c]">
+          Review the final code before trusting the test result. Patterns that can interfere with the test runner appear in: {content.review_flags.join('; ')}
+        </div>
+      )}
 
       {/* One-line summary */}
       {content.one_line_summary && (

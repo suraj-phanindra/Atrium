@@ -7,7 +7,7 @@ import { SUMMARY_SYSTEM, SUMMARY_USER } from '@/lib/agents/prompts';
 import { activeSandboxes } from '@/app/api/sandbox/create/route';
 import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { isTestFile } from '@/lib/e2b/testFiles';
-import { snapshotDecision, forGrading, MAX_FILE_BYTES, MAX_SNAPSHOT_BYTES } from './gradingFiles';
+import { snapshotDecision, forGrading, tamperSignals, MAX_FILE_BYTES, MAX_SNAPSHOT_BYTES } from './gradingFiles';
 import { statusFromReport } from '@/lib/e2b/testReport';
 import { randomUUID } from 'node:crypto';
 import { exec, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
@@ -165,6 +165,7 @@ async function gradeAndSummarize(sessionId: string, session: any, snapshot: Snap
   const challenge = session.challenges;
   let status: TestStatus = 'not_run';
   let output = 'The final code could not be read from the sandbox, so the tests did not run.';
+  const reviewFlags = snapshot ? tamperSignals(snapshot.files) : [];
   if (snapshot) {
     const { graded, notApplied } = forGrading(snapshot.files, challenge?.generated_files || {});
     try {
@@ -183,7 +184,7 @@ async function gradeAndSummarize(sessionId: string, session: any, snapshot: Snap
     session_id: sessionId,
     event_type: 'submission',
     raw_content: output.slice(-20000),
-    metadata: { test_status: status, ended_by: endedBy, graded_in: 'fresh_sandbox', not_copied: snapshot?.notCopied ?? [] },
+    metadata: { test_status: status, ended_by: endedBy, graded_in: 'fresh_sandbox', not_copied: snapshot?.notCopied ?? [], review_flags: reviewFlags },
   });
   if (error) console.error('[finalize] submission event insert failed:', error.message);
 
@@ -244,6 +245,7 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
     // The final test run is a fact, not a judgement: attach it from the submission event.
     const submission = events.filter(e => e.event_type === 'submission').at(-1);
     content.final_tests = submission?.metadata?.test_status ?? 'not_run';
+    content.review_flags = submission?.metadata?.review_flags ?? [];
   } catch (e) {
     console.error('[finalize] summary generation failed:', e);
     // Never a fake score: the dashboard shows "evaluation failed" instead of 0.0/10.
