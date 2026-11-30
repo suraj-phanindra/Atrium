@@ -184,7 +184,7 @@ export default function HomePage() {
       {/* Footer */}
       <footer className="px-8 py-6 border-t border-[#1e1e22] text-center">
         <p className="text-xs text-[#71717a]">
-          Built with Opus 4.6 for the Claude Code Hackathon
+          Original v1 Built with Opus 4.6 for the Claude Code Hackathon
         </p>
       </footer>
     </div>
