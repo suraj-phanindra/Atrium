@@ -1,65 +1,54 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { useEffect, useState, useCallback, useRef } from 'react';
 
+const POLL_MS = 2000;
+
+// Polls the passkey-gated feed route instead of reading Supabase tables with the public anon key.
 export function useSessionInsights(sessionId: string) {
   const [insights, setInsights] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
+  const [sessionPatch, setSessionPatch] = useState<Record<string, any>>({});
+  const cursor = useRef({ insights: 0, events: 0 });
+  const inFlight = useRef(false);
 
   const refetchInsights = useCallback(async () => {
-    const supabase = createClient();
-    const { data } = await supabase.from('insights').select('*')
-      .eq('session_id', sessionId)
-      .order('timestamp', { ascending: true });
-    if (data) setInsights(data);
+    if (inFlight.current) return; // an overlapping poll would append the same rows twice
+    inFlight.current = true;
+    try {
+      const { insights: i, events: e } = cursor.current;
+      const res = await fetch(`/api/sessions/${sessionId}/feed?insights_after=${i}&events_after=${e}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setSessionPatch(data.session);
+      if (data.insights.length) {
+        cursor.current.insights = data.insights[data.insights.length - 1].id;
+        setInsights(prev => [...prev, ...data.insights]);
+      }
+      if (data.events.length) {
+        cursor.current.events = data.events[data.events.length - 1].id;
+        setEvents(prev => [...prev, ...data.events].slice(-200));
+      }
+    } catch {
+      // Network blip: the next poll picks up from the same cursor.
+    } finally {
+      inFlight.current = false;
+    }
   }, [sessionId]);
 
   useEffect(() => {
-    const supabase = createClient();
-
-    // Load existing data
-    supabase.from('insights').select('*').eq('session_id', sessionId)
-      .order('timestamp', { ascending: true })
-      .then(({ data }) => { if (data) setInsights(data); });
-
-    supabase.from('events').select('*').eq('session_id', sessionId)
-      .order('timestamp', { ascending: false }).limit(100)
-      .then(({ data }) => { if (data) setEvents(data.reverse()); });
-
-    // Subscribe to new insights
-    const insightsChannel = supabase.channel(`insights:${sessionId}`)
-      .on('postgres_changes', {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'insights',
-        filter: `session_id=eq.${sessionId}`,
-      }, (payload) => setInsights(prev =>
-        prev.some(i => i.id === payload.new.id) ? prev : [...prev, payload.new]
-      ))
-      .subscribe();
-
-    // Subscribe to new events
-    const eventsChannel = supabase.channel(`events:${sessionId}`)
-      .on('postgres_changes', {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'events',
-        filter: `session_id=eq.${sessionId}`,
-      }, (payload) => setEvents(prev =>
-        prev.some(e => e.id === payload.new.id) ? prev : [...prev.slice(-199), payload.new]
-      ))
-      .subscribe();
-
-    return () => {
-      insightsChannel.unsubscribe();
-      eventsChannel.unsubscribe();
-    };
-  }, [sessionId]);
+    cursor.current = { insights: 0, events: 0 };
+    setInsights([]);
+    setEvents([]);
+    refetchInsights();
+    const timer = setInterval(refetchInsights, POLL_MS);
+    return () => clearInterval(timer);
+  }, [refetchInsights]);
 
   return {
     insights,
     events,
+    sessionPatch,
     refetchInsights,
     reasoningUpdates: insights.filter(i => i.insight_type === 'reasoning_update'),
     signals: insights.filter(i => i.insight_type === 'signal'),

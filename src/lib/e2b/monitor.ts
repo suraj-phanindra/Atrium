@@ -4,12 +4,21 @@ import { supabaseAdmin } from '@/lib/supabase/server';
 export async function startActivityCapture(sandbox: Sandbox, sessionId: string) {
   const supabase = supabaseAdmin();
 
-  // Deduplicate file_change events: max 1 per file per 2 minutes
+  // File changes go to the candidate page over broadcast (it can't read the events table) on every
+  // change, so an open tab refreshes each time. The events-table insert stays throttled to
+  // 1 per file per 2 minutes, since it only feeds the observer.
+  const filesChannel = supabase.channel(`files:${sessionId}`);
+  await new Promise<void>((resolve) => {
+    filesChannel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') resolve();
+    });
+  });
   const fileEventThrottle = new Map<string, number>();
   const FILE_EVENT_COOLDOWN_MS = 120_000;
 
-  // File watcher
   const watcher = await sandbox.files.watchDir('/home/user/project', async (event) => {
+    await filesChannel.send({ type: 'broadcast', event: 'file_change', payload: { name: event.name } });
+
     const now = Date.now();
     const lastEmit = fileEventThrottle.get(event.name) || 0;
     if (now - lastEmit < FILE_EVENT_COOLDOWN_MS) return;
@@ -73,6 +82,7 @@ export async function startActivityCapture(sandbox: Sandbox, sessionId: string) 
     },
     stop: () => {
       terminalChannel.unsubscribe();
+      filesChannel.unsubscribe();
       watcher.stop();
     },
   };

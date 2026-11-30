@@ -262,57 +262,44 @@ export default function CandidatePage() {
     return () => clearInterval(interval);
   }, [session?.started_at, session?.ended_at, sessionEnded]);
 
-  // -- Realtime: session end + file changes --
+  // -- Session end (poll) + file changes (broadcast) --
+  // No direct table reads: the public anon key can't read sessions/events (RLS). Status comes from
+  // the candidate-safe session endpoint; file changes arrive on a broadcast topic from monitor.ts.
   useEffect(() => {
+    const statusPoll = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/sessions?id=${sessionId}`);
+        if (res.ok && (await res.json()).status === 'completed') setSessionEnded(true);
+      } catch { /* next poll retries */ }
+    }, 5000);
+
     const supabase = createClient();
-
-    const sessionChannel = supabase
-      .channel(`session-status:${sessionId}`)
-      .on('postgres_changes', {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'sessions',
-        filter: `id=eq.${sessionId}`,
-      }, (payload: any) => {
-        if (payload.new.status === 'completed') {
-          setSessionEnded(true);
-        }
-      })
-      .subscribe();
-
-    const eventsChannel = supabase
-      .channel(`file-changes:${sessionId}`)
-      .on('postgres_changes', {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'events',
-        filter: `session_id=eq.${sessionId}`,
-      }, (payload: any) => {
-        if (payload.new.event_type === 'file_change') {
-          setTimeout(() => {
-            fetchFileList();
-            const changedName = payload.new.metadata?.name;
-            if (changedName) {
-              setOpenTabs((tabs) => {
-                tabs.forEach((tabPath) => {
-                  if (tabPath.endsWith(changedName)) {
-                    setTabDirty((d) => {
-                      if (!d[tabPath]) fetchFileContent(tabPath);
-                      return d;
-                    });
-                  }
-                });
-                return tabs;
+    const filesChannel = supabase
+      .channel(`files:${sessionId}`)
+      .on('broadcast', { event: 'file_change' }, ({ payload }: any) => {
+        setTimeout(() => {
+          fetchFileList();
+          const changedName = payload?.name;
+          if (changedName) {
+            setOpenTabs((tabs) => {
+              tabs.forEach((tabPath) => {
+                if (tabPath.endsWith(changedName)) {
+                  setTabDirty((d) => {
+                    if (!d[tabPath]) fetchFileContent(tabPath);
+                    return d;
+                  });
+                }
               });
-            }
-          }, 300);
-        }
+              return tabs;
+            });
+          }
+        }, 300);
       })
       .subscribe();
 
     return () => {
-      sessionChannel.unsubscribe();
-      eventsChannel.unsubscribe();
+      clearInterval(statusPoll);
+      filesChannel.unsubscribe();
     };
   }, [sessionId, fetchFileList, fetchFileContent]);
 

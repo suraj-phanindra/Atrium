@@ -15,8 +15,10 @@ interface DashboardPageProps {
   session: any;
 }
 
-export function DashboardPage({ session }: DashboardPageProps) {
-  const { insights, events, reasoningUpdates, signals, copilotQuestions, phaseChanges, summary, refetchInsights } = useSessionInsights(session.id);
+export function DashboardPage({ session: initialSession }: DashboardPageProps) {
+  const { insights, events, sessionPatch, reasoningUpdates, signals, copilotQuestions, phaseChanges, summary } = useSessionInsights(initialSession.id);
+  // Status, started_at and ended_at come live from the feed poll.
+  const session = useMemo(() => ({ ...initialSession, ...sessionPatch }), [initialSession, sessionPatch]);
   const [activeFilters, setActiveFilters] = useState(['ai', 'files', 'terminal', 'signals', 'reasoning', 'copilot']);
   const [generatingSummary, setGeneratingSummary] = useState(false);
 
@@ -25,18 +27,10 @@ export function DashboardPage({ session }: DashboardPageProps) {
   const isLive = session.status === 'active';
   const isCompleted = session.status === 'completed';
 
-  // When session completes but no summary yet, show generating state + poll as fallback
+  // Completed but no summary yet: show the generating state until the feed poll delivers it.
   useEffect(() => {
-    if (!isCompleted || summary) {
-      setGeneratingSummary(false);
-      return;
-    }
-    setGeneratingSummary(true);
-
-    // Fallback poll: if Realtime misses the summary insert, refetch from DB
-    const poll = setInterval(() => refetchInsights(), 5000);
-    return () => clearInterval(poll);
-  }, [isCompleted, summary, refetchInsights]);
+    setGeneratingSummary(isCompleted && !summary);
+  }, [isCompleted, summary]);
 
   const toggleFilter = (filter: string) => {
     setActiveFilters(prev =>
