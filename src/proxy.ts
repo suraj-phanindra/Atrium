@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { PASSKEY_COOKIE, passkeyToken } from '@/lib/passkey';
+import { PASSKEY_COOKIE, isUnlocked } from '@/lib/passkey';
 
 // Interviewer-only surfaces. Candidate pages and their sandbox/tutor APIs stay open:
 // candidates only get a session link, never the passkey.
@@ -18,11 +18,7 @@ export async function proxy(req: NextRequest) {
   const api = isProtectedApi(req);
   if (!api && !PAGES.some(r => r.test(pathname))) return NextResponse.next();
 
-  // Fail closed: with no ATRIUM_PASSKEY configured, nothing unlocks.
-  const secret = process.env.ATRIUM_PASSKEY;
-  if (secret && req.cookies.get(PASSKEY_COOKIE)?.value === (await passkeyToken(secret))) {
-    return NextResponse.next();
-  }
+  if (await isUnlocked(req.cookies.get(PASSKEY_COOKIE)?.value)) return NextResponse.next();
 
   if (api) return NextResponse.json({ error: 'Passkey required' }, { status: 401 });
   const unlock = new URL('/unlock', req.url);
