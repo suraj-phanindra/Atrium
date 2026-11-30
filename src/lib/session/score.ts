@@ -6,8 +6,9 @@ export interface Criterion { name: string; weight: number }
 
 // The model scores each criterion; everything else is computed here. Weights and the list of
 // criteria come from the rubric in the database, not from the model, so it can't drop a weak
-// criterion or reweight the strong one. A criterion the model didn't score fails the evaluation
-// (the dashboard offers a retry) rather than counting as some default.
+// criterion or reweight the strong one. A criterion scored null had too little evidence: it is
+// shown as such and left out of the overall score. A criterion the model skipped entirely fails
+// the evaluation (the dashboard offers a retry).
 export function normalizeSummary(raw: any, criteria: Criterion[]): Record<string, any> {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.rubric_scores)) {
     throw new Error('summary has no rubric scores');
@@ -16,17 +17,25 @@ export function normalizeSummary(raw: any, criteria: Criterion[]): Record<string
   const byName = new Map(raw.rubric_scores.map((r: any) => [key(r?.criterion), r]));
   const rubric_scores = criteria.map(c => {
     const r: any = byName.get(key(c.name));
-    if (!r || r.score === undefined || r.score === null) throw new Error(`criterion not scored: ${c.name}`);
-    return { ...r, criterion: c.name, weight: Math.max(0, Number(c.weight) || 0), score: clamp10(r.score) };
+    if (!r || !('score' in r)) throw new Error(`criterion not scored: ${c.name}`);
+    const insufficient = r.score === null || r.score === undefined;
+    return {
+      ...r,
+      criterion: c.name,
+      weight: Math.max(0, Number(c.weight) || 0),
+      score: insufficient ? null : clamp10(r.score),
+      insufficient_evidence: insufficient,
+    };
   });
-  const totalWeight = rubric_scores.reduce((s, r) => s + r.weight, 0);
-  const overall = totalWeight
-    ? rubric_scores.reduce((s, r) => s + r.score * r.weight, 0) / totalWeight
-    : rubric_scores.reduce((s, r) => s + r.score, 0) / rubric_scores.length;
+  const scored = rubric_scores.filter(r => !r.insufficient_evidence);
+  const totalWeight = scored.reduce((s, r) => s + r.weight, 0);
+  const overall = !scored.length ? null
+    : totalWeight ? scored.reduce((s, r) => s + r.score! * r.weight, 0) / totalWeight
+    : scored.reduce((s, r) => s + r.score!, 0) / scored.length;
   return {
     ...raw,
     rubric_scores,
-    overall_score: Math.round(overall * 10) / 10,
+    overall_score: overall === null ? null : Math.round(overall * 10) / 10,
     hiring_signal: HIRING_SIGNALS.includes(raw.hiring_signal) ? raw.hiring_signal : 'unknown',
   };
 }

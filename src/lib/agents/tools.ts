@@ -70,7 +70,7 @@ export const ARCHITECT_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'create_session',
-    description: 'Create the interview session. Spins up the E2B sandbox with the challenge code and Claude Code. Returns the candidate link and dashboard link.',
+    description: 'Create the interview session. Spins up the E2B sandbox with the challenge code; the candidate also gets a hint-only AI tutor panel. Returns the candidate link and dashboard link.',
     input_schema: {
       type: 'object' as const,
       properties: {

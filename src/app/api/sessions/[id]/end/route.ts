@@ -8,7 +8,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     if (!result.claimed) {
       return Response.json({ error: 'This interview has already ended' }, { status: 409 });
     }
-    return Response.json({ status: 'completed', testStatus: result.testStatus });
+    return Response.json({ status: 'completed' });
   } catch (error) {
     console.error('[end] failed:', error);
     return Response.json({ error: 'Ending the interview failed. Try again.' }, { status: 500 });

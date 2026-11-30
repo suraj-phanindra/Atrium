@@ -60,7 +60,11 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
       <div className="flex items-center gap-8 mb-6">
         <div>
           <span className="text-[11px] uppercase tracking-wide text-[#71717a]">Overall Score</span>
-          <div className="text-3xl font-bold text-[#fafafa] font-mono">{Math.min(10, content.overall_score).toFixed(1)}<span className="text-lg text-[#71717a]">/10</span></div>
+          {typeof content.overall_score === 'number' ? (
+            <div className="text-3xl font-bold text-[#fafafa] font-mono">{Math.min(10, content.overall_score).toFixed(1)}<span className="text-lg text-[#71717a]">/10</span></div>
+          ) : (
+            <div className="mt-1 text-sm text-[#a1a1aa]">Not enough evidence to score</div>
+          )}
         </div>
         <div>
           <span className="text-[11px] uppercase tracking-wide text-[#71717a]">Hiring Signal</span>
@@ -97,16 +101,23 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
               <div key={i} className="flex items-center gap-3">
                 <span className="text-xs text-[#a1a1aa] w-[180px] truncate">{score.criterion}</span>
                 <span className="text-[10px] text-[#71717a] font-mono w-[40px]">{score.weight}%</span>
-                <div className="flex-1 h-2 bg-[#18181b] rounded-full overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${Math.min(100, score.score * 10)}%`,
-                      backgroundColor: score.score >= 7 ? '#34d399' : score.score >= 5 ? '#fb923c' : '#f87171',
-                    }}
-                  />
-                </div>
-                <span className="text-sm font-mono text-[#fafafa] w-[30px] text-right">{Math.min(10, score.score).toFixed(1)}</span>
+                {typeof score.score === 'number' ? (
+                  <>
+                    <div className="flex-1 h-2 bg-[#18181b] rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{
+                          width: `${Math.min(100, score.score * 10)}%`,
+                          backgroundColor: score.score >= 7 ? '#34d399' : score.score >= 5 ? '#fb923c' : '#f87171',
+                        }}
+                      />
+                    </div>
+                    <span className="text-sm font-mono text-[#fafafa] w-[30px] text-right">{Math.min(10, score.score).toFixed(1)}</span>
+                  </>
+                ) : (
+                  // Left out of the overall score.
+                  <span className="flex-1 text-xs text-[#71717a]" title={score.notes}>Not enough evidence</span>
+                )}
               </div>
             ))}
           </div>

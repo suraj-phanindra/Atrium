@@ -159,9 +159,10 @@ export default function CandidatePage() {
 
   // One submit path: save everything first, and only show "submitted" once the server took it.
   // 409 means the interview already ended (e.g. the interviewer ended it), which is final too.
-  const submitSolution = useCallback(async () => {
+  // auto: the time limit was reached, so no confirmation.
+  const submitSolution = useCallback(async (opts?: { auto?: boolean }) => {
     if (submitted || submitting) return;
-    if (!window.confirm('Submit your solution? This ends the interview and you will not be able to make further changes.')) return;
+    if (!opts?.auto && !window.confirm('Submit your solution? This ends the interview and you will not be able to make further changes.')) return;
     setSubmitting(true);
     setActionError(null);
     try {
@@ -355,6 +356,15 @@ export default function CandidatePage() {
     };
   }, [sessionId, fetchFileList, fetchFileContent]);
 
+  // -- Time limit: submit automatically (saving unsaved edits first). The server enforces the same
+  // limit a minute later in case this tab is closed or offline.
+  const limitSeconds = (session?.duration_minutes || 45) * 60;
+  useEffect(() => {
+    if (sandboxReady && !sessionEnded && session?.started_at && elapsed >= limitSeconds) {
+      submitSolution({ auto: true });
+    }
+  }, [elapsed, limitSeconds, sandboxReady, sessionEnded, session?.started_at, submitSolution]);
+
   const formatTime = (s: number) => {
     const m = Math.floor(s / 60);
     const sec = s % 60;
@@ -492,7 +502,7 @@ export default function CandidatePage() {
             </button>
           )}
           <button
-            onClick={submitSolution}
+            onClick={() => submitSolution()}
             disabled={!sandboxReady || submitted || submitting}
             className={cn(
               'flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-all',
@@ -506,7 +516,7 @@ export default function CandidatePage() {
           </button>
           <div className="flex items-center gap-2 text-[#a1a1aa] ml-2">
             <Clock className="w-3.5 h-3.5" />
-            <span className="font-mono text-xs">{formatTime(elapsed)}</span>
+            <span className={cn('font-mono text-xs', limitSeconds - elapsed <= 300 && !sessionEnded && !submitted && 'text-[#f59e0b]')}>{formatTime(elapsed)}</span>
             <span className="text-[#71717a] text-[10px]">/ {session?.duration_minutes || 45}m</span>
           </div>
         </div>
@@ -549,7 +559,7 @@ export default function CandidatePage() {
                   <OutputPanel
                     ref={outputRef}
                     sessionId={sessionId}
-                    onSubmit={submitSolution}
+                    onSubmit={() => submitSolution()}
                     submitted={submitted}
                     submitting={submitting}
                   />

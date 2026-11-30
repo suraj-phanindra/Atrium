@@ -1,24 +1,6 @@
 import { Sandbox } from 'e2b';
 import { getOrReconnectSandbox } from '../create/route';
-
-const TEST_FILE_PATTERNS = [
-  /^test_/,           // test_main.py
-  /_test\./,          // main_test.py
-  /\.test\./,         // main.test.js
-  /\.spec\./,         // main.spec.ts
-  /^tests\//,         // tests/ directory
-  /^__tests__\//,     // __tests__/ directory
-  /^\.atrium/,      // internal config
-  /conftest\.py$/,    // pytest fixtures
-  /jest\.config/,     // jest config
-  /pytest\.ini$/,     // pytest config
-  /\.pytest_cache/,   // pytest cache
-];
-
-function isTestFile(path: string): boolean {
-  const filename = path.includes('/') ? path.split('/').pop()! : path;
-  return TEST_FILE_PATTERNS.some(p => p.test(filename) || p.test(path));
-}
+import { isTestFile } from '@/lib/e2b/testFiles';
 
 async function listFiles(sandbox: Sandbox): Promise<string[]> {
   const result = await sandbox.commands.run(

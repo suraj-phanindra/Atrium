@@ -3,11 +3,11 @@ import jsPDF from 'jspdf';
 interface RubricScore {
   criterion: string;
   weight: number;
-  score: number;
+  score: number | null; // null: not enough evidence, left out of the overall
 }
 
 interface SummaryContent {
-  overall_score: number;
+  overall_score: number | null;
   hiring_signal: string;
   one_line_summary?: string;
   rubric_scores?: RubricScore[];
@@ -133,16 +133,22 @@ export function exportSessionPdf(data: ExportData) {
   doc.text('HIRING SIGNAL', margin + 50, y);
   y += 6;
 
-  const score = Math.min(10, data.summary.overall_score);
-  doc.setFontSize(28);
-  doc.setFont('helvetica', 'bold');
-  setColor(doc, COLORS.textPrimary);
-  doc.text(score.toFixed(1), margin, y + 2);
-  const scoreTextWidth = doc.getTextWidth(score.toFixed(1));
+  if (typeof data.summary.overall_score === 'number') {
+    const score = Math.min(10, data.summary.overall_score);
+    doc.setFontSize(28);
+    doc.setFont('helvetica', 'bold');
+    setColor(doc, COLORS.textPrimary);
+    doc.text(score.toFixed(1), margin, y + 2);
+    const scoreTextWidth = doc.getTextWidth(score.toFixed(1));
 
-  doc.setFontSize(14);
-  setColor(doc, COLORS.textTertiary);
-  doc.text('/10', margin + scoreTextWidth + 1, y + 2);
+    doc.setFontSize(14);
+    setColor(doc, COLORS.textTertiary);
+    doc.text('/10', margin + scoreTextWidth + 1, y + 2);
+  } else {
+    doc.setFontSize(10);
+    setColor(doc, COLORS.textSecondary);
+    doc.text('Not enough evidence', margin, y + 2);
+  }
 
   // Hiring signal badge
   const signal = data.summary.hiring_signal?.replace(/_/g, ' ').toUpperCase() || 'N/A';
@@ -203,7 +209,7 @@ export function exportSessionPdf(data: ExportData) {
 
     for (const rs of rubricScores) {
       const rowY = y;
-      const barColor = scoreColor(rs.score);
+      const scoreValue = rs.score;
 
       // Criterion name
       doc.setFontSize(9);
@@ -223,18 +229,24 @@ export function exportSessionPdf(data: ExportData) {
       setFill(doc, COLORS.bgTertiary);
       doc.roundedRect(barX, rowY - 3, barW, barH, 1.5, 1.5, 'F');
 
-      // Bar fill
-      const fillW = Math.max(0, Math.min(barW, (rs.score / 10) * barW));
-      if (fillW > 0) {
-        setFill(doc, barColor);
-        doc.roundedRect(barX, rowY - 3, fillW, barH, 1.5, 1.5, 'F');
-      }
+      if (typeof scoreValue === 'number') {
+        // Bar fill
+        const fillW = Math.max(0, Math.min(barW, (scoreValue / 10) * barW));
+        if (fillW > 0) {
+          setFill(doc, scoreColor(scoreValue));
+          doc.roundedRect(barX, rowY - 3, fillW, barH, 1.5, 1.5, 'F');
+        }
 
-      // Score value
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      setColor(doc, COLORS.textPrimary);
-      doc.text(Math.min(10, rs.score).toFixed(1), pageW - margin, rowY, { align: 'right' });
+        // Score value
+        doc.setFontSize(10);
+        doc.setFont('helvetica', 'bold');
+        setColor(doc, COLORS.textPrimary);
+        doc.text(Math.min(10, scoreValue).toFixed(1), pageW - margin, rowY, { align: 'right' });
+      } else {
+        doc.setFontSize(8);
+        setColor(doc, COLORS.textTertiary);
+        doc.text('Not enough evidence', pageW - margin, rowY, { align: 'right' });
+      }
 
       y += 8;
     }

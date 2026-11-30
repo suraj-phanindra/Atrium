@@ -132,7 +132,7 @@ export default function HomePage() {
                 {
                   step: '02',
                   title: 'Candidate builds in the open.',
-                  desc: 'The candidate gets a link to a cloud sandbox with your challenge code and Claude Code. They debug, build, and ship, just like a real workday. No trick questions. No time pressure games.',
+                  desc: 'The candidate gets a link to a cloud sandbox with your challenge code and an AI tutor that gives hints, not answers. They debug, build, and ship, just like a real workday. No trick questions. No time pressure games.',
                   color: '#a78bfa',
                 },
                 {

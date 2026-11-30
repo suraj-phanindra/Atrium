@@ -12,7 +12,7 @@ export async function POST(req: Request) {
     if (!result.claimed) {
       return Response.json({ error: 'This interview is not active' }, { status: 409 });
     }
-    return Response.json({ success: true, testStatus: result.testStatus });
+    return Response.json({ success: true });
   } catch (error) {
     console.error('[submit] failed:', error);
     return Response.json({ error: 'Submit failed. Try again.' }, { status: 500 });

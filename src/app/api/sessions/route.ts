@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers';
 import { supabaseAdmin } from '@/lib/supabase/server';
 import { clampDuration } from '@/lib/session/duration';
+import { enforceDeadline } from '@/lib/session/finalize';
 import { PASSKEY_COOKIE, isUnlocked } from '@/lib/passkey';
 
 export async function GET(req: Request) {
@@ -15,7 +16,13 @@ export async function GET(req: Request) {
       .eq('id', id)
       .single();
 
-    if (error) return Response.json({ error: error.message }, { status: 404 });
+    if (error) return Response.json({ error: 'Session not found' }, { status: 404 });
+
+    // Past the time limit: submit on the candidate's behalf, then report the session as ended.
+    if (await enforceDeadline(data)) {
+      data.status = 'completed';
+      data.ended_at = new Date().toISOString();
+    }
 
     // Candidates load this too. Without the interviewer passkey, return only what the candidate
     // page shows: no solution hints, expected bugs, rubric, resume or JD.

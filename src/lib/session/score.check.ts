@@ -30,4 +30,12 @@ assert.equal(t.overall_score, 5.4);
 assert.equal(t.rubric_scores.length, 2);
 
 assert.throws(() => normalizeSummary({ overall_score: 10 }, rubric));
+
+// Not enough evidence: null is shown as such and left out of the overall, not counted as 5.
+const u = normalizeSummary({ rubric_scores: [{ criterion: 'Debugging', score: 8 }, { criterion: 'Testing', score: null }] }, rubric);
+assert.equal(u.overall_score, 8);
+assert.equal(u.rubric_scores[1].insufficient_evidence, true);
+assert.equal(u.rubric_scores[1].score, null);
+const none = normalizeSummary({ rubric_scores: [{ criterion: 'Debugging', score: null }, { criterion: 'Testing', score: null }] }, rubric);
+assert.equal(none.overall_score, null);
 console.log('score.check ok');
