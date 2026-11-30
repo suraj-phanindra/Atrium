@@ -4,8 +4,8 @@ import { extractPdfText } from '@/lib/pdf/parser';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { BlockList } from 'net';
-import { lookup } from 'dns/promises';
+import { getPublic } from '@/lib/net/publicFetch';
+import { clampDuration } from '@/lib/session/duration';
 
 const anthropic = new Anthropic();
 
@@ -70,26 +70,6 @@ interface ToolCallContext {
   rubricId?: string;
 }
 
-const PRIVATE = new BlockList();
-for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]] as const) {
-  PRIVATE.addSubnet(net, bits, 'ipv4');
-}
-for (const [net, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['::ffff:0:0', 96]] as const) {
-  PRIVATE.addSubnet(net, bits, 'ipv6');
-}
-
-async function isPublicHttpsUrl(raw: string): Promise<boolean> {
-  let u: URL;
-  try { u = new URL(raw); } catch { return false; }
-  if (u.protocol !== 'https:') return false;
-  try {
-    const addrs = await lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true });
-    return addrs.length > 0 && addrs.every(a => !PRIVATE.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4'));
-  } catch {
-    return false;
-  }
-}
-
 export async function handleToolCall(
   name: string,
   input: Record<string, any>,
@@ -101,25 +81,15 @@ export async function handleToolCall(
     case 'fetch_sdk_docs': {
       const { url } = input;
       try {
-        // The model chooses this URL after reading uploaded documents, so only public https
-        // hosts are allowed, re-checked on every redirect.
         let target = String(url);
-        let response: Response | null = null;
-        for (let hop = 0; hop < 4 && !response; hop++) {
-          if (!(await isPublicHttpsUrl(target))) {
-            return JSON.stringify({ success: false, error: 'Only public https URLs can be fetched' });
-          }
-          const r = await fetch(target, {
-            headers: { 'User-Agent': 'Atrium/1.0' },
-            signal: AbortSignal.timeout(15000),
-            redirect: 'manual',
-          });
-          const location = r.status >= 300 && r.status < 400 ? r.headers.get('location') : null;
-          if (location) target = new URL(location, target).href;
-          else response = r;
+        let page: { status: number; location?: string; body: string } | null = null;
+        for (let hop = 0; hop < 4; hop++) {
+          const r = await getPublic(target);
+          if (!r.location) { page = r; break; }
+          target = new URL(r.location, target).href;
         }
-        if (!response) return JSON.stringify({ success: false, error: 'Too many redirects' });
-        const html = await response.text();
+        if (!page) return JSON.stringify({ success: false, error: 'Too many redirects' });
+        const html = page.body;
         // Strip HTML tags, keep text content
         const text = html
           .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -313,7 +283,7 @@ Respond with ONLY the JSON object. No wrapping, no explanation.`;
         challenge_id: challenge_id || context.challengeId,
         rubric_id: rubric_id || context.rubricId,
         status: 'pending',
-        duration_minutes: duration_minutes || 45,
+        duration_minutes: clampDuration(duration_minutes),
       }).select().single();
 
       if (error) throw error;

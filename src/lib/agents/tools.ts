@@ -77,7 +77,7 @@ export const ARCHITECT_TOOLS: Anthropic.Tool[] = [
         challenge_id: { type: 'string' },
         rubric_id: { type: 'string' },
         candidate_name: { type: 'string' },
-        duration_minutes: { type: 'integer', default: 45 }
+        duration_minutes: { type: 'integer', default: 45, minimum: 10, maximum: 55, description: 'Interview length in minutes. 55 at most: the coding sandbox lives for one hour.' }
       },
       required: ['challenge_id', 'rubric_id']
     }

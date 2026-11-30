@@ -2,6 +2,7 @@ import { Sandbox } from 'e2b';
 import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { startActivityCapture } from '@/lib/e2b/monitor';
+import { startObserverLoop } from '@/lib/agents/observer';
 
 type Capture = Awaited<ReturnType<typeof startActivityCapture>>;
 export interface SandboxInfo {
@@ -32,6 +33,8 @@ async function reconnectSandbox(sessionId: string, previous?: SandboxInfo): Prom
     const capture = await startActivityCapture(sandbox, sessionId, previous?.size);
     const info: SandboxInfo = { sandbox, capture, size: previous?.size, reconnected: true };
     activeSandboxes.set(sessionId, info);
+    // After a restart the observer loop is gone too; start it again (idempotent).
+    startObserverLoop(sessionId).catch(e => console.error('[sandbox] observer restart failed:', e));
     return info;
   } catch (e) {
     console.error('[sandbox] reconnect failed:', e);

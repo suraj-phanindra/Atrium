@@ -161,6 +161,7 @@ export default function CandidatePage() {
   // 409 means the interview already ended (e.g. the interviewer ended it), which is final too.
   const submitSolution = useCallback(async () => {
     if (submitted || submitting) return;
+    if (!window.confirm('Submit your solution? This ends the interview and you will not be able to make further changes.')) return;
     setSubmitting(true);
     setActionError(null);
     try {

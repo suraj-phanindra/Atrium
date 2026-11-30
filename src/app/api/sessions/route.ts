@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { supabaseAdmin } from '@/lib/supabase/server';
+import { clampDuration } from '@/lib/session/duration';
 import { PASSKEY_COOKIE, isUnlocked } from '@/lib/passkey';
 
 export async function GET(req: Request) {
@@ -53,7 +54,7 @@ export async function POST(req: Request) {
       candidate_name: body.candidate_name || null,
       challenge_id: body.challenge_id || null,
       rubric_id: body.rubric_id || null,
-      duration_minutes: body.duration_minutes || 45,
+      duration_minutes: clampDuration(body.duration_minutes),
     })
     .select()
     .single();

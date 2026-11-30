@@ -9,15 +9,23 @@ const MAX_MESSAGES = 40;
 const MAX_CHARS = 8000;
 
 type ChatMessage = { role: 'user' | 'assistant'; content: string };
-function validMessages(m: unknown): m is ChatMessage[] {
-  return Array.isArray(m) && m.length > 0 && m.length <= MAX_MESSAGES && m.every(x =>
-    (x?.role === 'user' || x?.role === 'assistant') && typeof x.content === 'string' && x.content.length <= MAX_CHARS
-  ) && m[m.length - 1].role === 'user';
+// The client resends the whole history every turn, so a long chat is trimmed, never rejected:
+// the last 40 messages, each clipped, starting at a user turn and ending with one.
+function trimMessages(m: unknown): ChatMessage[] | null {
+  if (!Array.isArray(m)) return null;
+  const msgs = m
+    .filter(x => (x?.role === 'user' || x?.role === 'assistant') && typeof x.content === 'string' && x.content)
+    .slice(-MAX_MESSAGES)
+    .map(x => ({ role: x.role, content: x.content.slice(0, MAX_CHARS) }) as ChatMessage);
+  while (msgs.length && msgs[0].role !== 'user') msgs.shift();
+  return msgs.length && msgs[msgs.length - 1].role === 'user' ? msgs : null;
 }
 
 export async function POST(req: Request) {
-  const { session_id, messages } = await req.json().catch(() => ({}));
-  if (typeof session_id !== 'string' || !validMessages(messages)) {
+  const body = await req.json().catch(() => ({}));
+  const session_id = body.session_id;
+  const messages = trimMessages(body.messages);
+  if (typeof session_id !== 'string' || !messages) {
     return Response.json({ error: 'Invalid request' }, { status: 400 });
   }
 

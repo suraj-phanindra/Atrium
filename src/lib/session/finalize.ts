@@ -22,21 +22,29 @@ export async function finalizeSession(sessionId: string, endedBy: EndedBy) {
   const supabase = supabaseAdmin();
   const claimable = endedBy === 'candidate' ? ['active'] : ['active', 'pending'];
 
-  const { data: session } = await supabase
+  const { data: session, error: claimError } = await supabase
     .from('sessions')
     .update({ status: 'completed', ended_at: new Date().toISOString() })
     .eq('id', sessionId)
     .in('status', claimable)
     .select('*, challenges(*), rubrics(*)')
     .maybeSingle();
+  // A database error is a 500 to retry, never "already ended": the candidate page treats 409 as
+  // final.
+  if (claimError) throw new Error(`session claim failed: ${claimError.message}`);
   if (!session) return { claimed: false as const };
 
+  // From here the interview is over: drop the live entry first, so saves and terminal input stop
+  // now rather than after the final tests (reconnecting requires an active session).
+  const held = activeSandboxes.get(sessionId);
+  activeSandboxes.delete(sessionId);
   stopObserverLoop(sessionId);
   const challenge = (session as any).challenges;
   const rubric = (session as any).rubrics;
 
   // Never started: nothing to test or score. Say so instead of inventing a neutral score.
   if (!session.started_at) {
+    held?.capture?.stop();
     await supabase.from('insights').insert({
       session_id: sessionId,
       insight_type: 'summary',
@@ -46,7 +54,6 @@ export async function finalizeSession(sessionId: string, endedBy: EndedBy) {
   }
 
   // Final tests in the candidate's sandbox, then kill it.
-  const held = activeSandboxes.get(sessionId);
   let sandbox: Sandbox | null = held?.sandbox ?? null;
   if (!sandbox && session.sandbox_id) {
     try { sandbox = await Sandbox.connect(session.sandbox_id); } catch { sandbox = null; }
@@ -80,7 +87,6 @@ export async function finalizeSession(sessionId: string, endedBy: EndedBy) {
   if (submissionError) console.error('[finalize] submission event insert failed:', submissionError.message);
 
   held?.capture?.stop();
-  activeSandboxes.delete(sessionId);
   if (sandbox) {
     try { await sandbox.kill(); } catch (e) { console.error('[finalize] sandbox kill failed:', e); }
   }
@@ -124,7 +130,7 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
       }],
     });
     const text = response.content.find(b => b.type === 'text')?.text ?? '';
-    content = normalizeSummary(JSON.parse(text.replace(/```json\n?|\n?```/g, '').trim()));
+    content = normalizeSummary(JSON.parse(text.replace(/```json\n?|\n?```/g, '').trim()), rubric?.criteria || []);
     // The final test run is a fact, not a judgement: attach it from the submission event.
     const submission = events.filter(e => e.event_type === 'submission').at(-1);
     content.final_tests = submission?.metadata?.test_status ?? 'not_run';
