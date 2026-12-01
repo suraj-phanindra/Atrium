@@ -2,12 +2,15 @@ import { getOrReconnectSandbox, forceReconnectSandbox } from '../create/route';
 
 export async function POST(req: Request) {
   try {
-    const { session_id, data } = await req.json();
+    const { session_id, data, cols, rows } = await req.json();
     if (typeof session_id !== 'string' || typeof data !== 'string') {
       return Response.json({ error: 'session_id and data required' }, { status: 400 });
     }
+    // The client's terminal size, used if this request has to start a new shell.
+    const size = Number.isInteger(cols) && Number.isInteger(rows) && cols > 0 && rows > 0 && cols <= 1000 && rows <= 1000
+      ? { cols, rows } : undefined;
 
-    let sandboxInfo = await getOrReconnectSandbox(session_id);
+    let sandboxInfo = await getOrReconnectSandbox(session_id, size);
     if (!sandboxInfo) {
       return Response.json({ error: 'No active sandbox' }, { status: 404 });
     }
@@ -16,7 +19,7 @@ export async function POST(req: Request) {
       await sandboxInfo.capture.pty.sendInput(data);
     } catch {
       // The PTY is gone: replace it and retry once.
-      sandboxInfo = await forceReconnectSandbox(session_id);
+      sandboxInfo = await forceReconnectSandbox(session_id, size);
       if (!sandboxInfo) {
         return Response.json({ error: 'Sandbox reconnection failed' }, { status: 503 });
       }

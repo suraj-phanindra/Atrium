@@ -36,7 +36,9 @@ const activeSandboxes = new Map<string, SandboxInfo>();
 // each start their own PTY, and every PTY echoes into the same terminal channel.
 const reconnecting = new Map<string, Promise<SandboxInfo | null>>();
 
-async function reconnectSandbox(sessionId: string, previous?: SandboxInfo): Promise<SandboxInfo | null> {
+type Size = { cols: number; rows: number };
+
+async function reconnectSandbox(sessionId: string, previous?: SandboxInfo, size?: Size): Promise<SandboxInfo | null> {
   const supabase = supabaseAdmin();
   const { data: session } = await supabase
     .from('sessions')
@@ -53,8 +55,11 @@ async function reconnectSandbox(sessionId: string, previous?: SandboxInfo): Prom
   previous?.capture?.stop();
   try {
     const sandbox = await Sandbox.connect(session.sandbox_id);
-    const capture = await startActivityCapture(sandbox, sessionId, previous?.size);
-    const info: SandboxInfo = { sandbox, capture, size: previous?.size, reconnected: true, deadline: deadlineMs(session) };
+    // Start the new shell at the size the client last reported, so even the first command after a
+    // restart has the right width.
+    const startSize = previous?.size ?? size;
+    const capture = await startActivityCapture(sandbox, sessionId, startSize);
+    const info: SandboxInfo = { sandbox, capture, size: startSize, reconnected: !startSize, deadline: deadlineMs(session) };
     activeSandboxes.set(sessionId, info);
     scheduleDeadline(sessionId, info.deadline);
     // After a restart the observer loop is gone too; start it again (idempotent).
@@ -66,10 +71,10 @@ async function reconnectSandbox(sessionId: string, previous?: SandboxInfo): Prom
   }
 }
 
-function reconnectOnce(sessionId: string, previous?: SandboxInfo) {
+function reconnectOnce(sessionId: string, previous?: SandboxInfo, size?: Size) {
   let p = reconnecting.get(sessionId);
   if (!p) {
-    p = reconnectSandbox(sessionId, previous).finally(() => reconnecting.delete(sessionId));
+    p = reconnectSandbox(sessionId, previous, size).finally(() => reconnecting.delete(sessionId));
     reconnecting.set(sessionId, p);
   }
   return p;
@@ -77,7 +82,7 @@ function reconnectOnce(sessionId: string, previous?: SandboxInfo) {
 
 // The in-memory entry exists only while the interview is active: finalizeSession removes it, and
 // reconnecting requires status 'active', so every caller is implicitly status-guarded.
-export async function getOrReconnectSandbox(sessionId: string): Promise<SandboxInfo | null> {
+export async function getOrReconnectSandbox(sessionId: string, size?: Size): Promise<SandboxInfo | null> {
   const existing = activeSandboxes.get(sessionId);
   if (existing) {
     if (existing.deadline !== null && Date.now() >= existing.deadline + DEADLINE_GRACE_MS) {
@@ -86,14 +91,14 @@ export async function getOrReconnectSandbox(sessionId: string): Promise<SandboxI
     }
     return existing;
   }
-  return reconnectOnce(sessionId);
+  return reconnectOnce(sessionId, undefined, size);
 }
 
 // The PTY stopped accepting input: replace it, stopping the old capture so it can't leak.
-export async function forceReconnectSandbox(sessionId: string): Promise<SandboxInfo | null> {
+export async function forceReconnectSandbox(sessionId: string, size?: Size): Promise<SandboxInfo | null> {
   const previous = activeSandboxes.get(sessionId);
   activeSandboxes.delete(sessionId);
-  return reconnectOnce(sessionId, previous);
+  return reconnectOnce(sessionId, previous, size);
 }
 
 // Creating takes 30-90s; a reload meanwhile joins the same attempt instead of starting another.

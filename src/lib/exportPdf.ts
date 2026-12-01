@@ -8,6 +8,7 @@ interface RubricScore {
 
 interface SummaryContent {
   overall_score: number | null;
+  scored_weight_pct?: number; // share of rubric weight with enough evidence to score
   hiring_signal: string;
   one_line_summary?: string;
   rubric_scores?: RubricScore[];
@@ -161,6 +162,15 @@ export function exportSessionPdf(data: ExportData) {
   doc.setFont('helvetica', 'bold');
   setColor(doc, COLORS.bg);
   doc.text(signal, badgeX + 4, y + 1);
+
+  // How much of the rubric the overall score stands on, when not all of it.
+  const pct = data.summary.scored_weight_pct;
+  if (typeof data.summary.overall_score === 'number' && typeof pct === 'number' && pct < 100) {
+    doc.setFontSize(7);
+    doc.setFont('helvetica', 'normal');
+    setColor(doc, COLORS.textTertiary);
+    doc.text(`Based on ${pct}% of the rubric`, margin, y + 7);
+  }
 
   // Signal counts on right
   const sigY = y - 4;

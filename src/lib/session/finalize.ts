@@ -108,7 +108,7 @@ interface Snapshot { files: Record<string, string>; notCopied: string[] }
 async function snapshotProject(sandbox: Sandbox): Promise<Snapshot> {
   const list = await exec(
     sandbox,
-    `cd /home/user/project && find . -type f -not -path "*/node_modules/*" -not -path "*/.*" -printf '%s %P\\n' | head -500`,
+    `cd /home/user/project && find . -type f -not -path "*/node_modules/*" -not -path "*/.*" -not -path "*/__pycache__/*" -not -name "*.pyc" -printf '%s %P\\n' | head -500`,
     10_000,
   );
   const files: Record<string, string> = {};
@@ -206,6 +206,30 @@ export async function retryEvaluation(sessionId: string, session: any) {
   return gradeAndSummarize(sessionId, session, snapshot, end?.metadata?.ended_by ?? 'interviewer');
 }
 
+// The candidate's end state for the evaluation: which files they changed (original and final
+// text, so the fix itself is visible) and the fresh-sandbox test result.
+function describeFinalWork(original: Record<string, string>, final: Record<string, string> | null, submission: any): string {
+  const parts: string[] = [];
+  const status = submission?.metadata?.test_status;
+  parts.push(status
+    ? `Final test result (graded in a fresh sandbox with the original tests): ${status}\n${String(submission.raw_content || '').slice(-3000)}`
+    : 'Final test result: not recorded.');
+  if (!final) {
+    parts.push('The final code could not be captured.');
+  } else {
+    const changed = Object.keys(final).filter(p => final[p] !== original[p] && p !== 'README.md');
+    parts.push(changed.length ? `Files the candidate changed or added: ${changed.join(', ')}` : 'The candidate did not change any files.');
+    let budget = 40_000;
+    for (const p of changed) {
+      const block = `--- ${p} ---\n${original[p] !== undefined ? `[original]\n${original[p].slice(0, 6000)}\n[final]\n` : '[new file]\n'}${final[p].slice(0, 6000)}`;
+      if (block.length > budget) { parts.push(`(${p} and later files omitted for length)`); break; }
+      parts.push(block);
+      budget -= block.length;
+    }
+  }
+  return parts.join('\n\n');
+}
+
 // Also used to retry a failed or lost evaluation (POST /api/sessions/[id]/summary).
 export async function writeSummary(sessionId: string, session: any, challenge: any, rubric: any) {
   const supabase = supabaseAdmin();
@@ -215,14 +239,18 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
 
   // The latest 200 events (the end of the session, including the submission), oldest first.
   // Earlier summaries are left out, so a retry is judged on the evidence alone.
-  // Tutor exchanges are fetched separately and in full: in the 200 truncated entries above, terminal
-  // output crowds them out and the 200-character cut drops the tutor's reply.
-  const [{ data: recentEvents }, { data: allInsights }, { data: tutorChats }] = await Promise.all([
+  // Tutor exchanges, the final code and the grading result are fetched separately and in full: in
+  // the 200 truncated entries, terminal output crowds them out and the 200-character cut drops
+  // what matters (the tutor's reply, the test output).
+  const [{ data: recentEvents }, { data: allInsights }, { data: tutorChats }, { data: ends }, { data: subs }] = await Promise.all([
     supabase.from('events').select('*').eq('session_id', sessionId).order('id', { ascending: false }).limit(200),
     supabase.from('insights').select('*').eq('session_id', sessionId).neq('insight_type', 'summary').order('id', { ascending: true }),
     supabase.from('events').select('raw_content').eq('session_id', sessionId)
       .eq('event_type', 'claude_code_event').eq('metadata->>source', 'claude_chat').order('id', { ascending: true }).limit(100),
+    supabase.from('events').select('metadata').eq('session_id', sessionId).eq('event_type', 'session_end').order('id', { ascending: false }).limit(1),
+    supabase.from('events').select('raw_content, metadata').eq('session_id', sessionId).eq('event_type', 'submission').order('id', { ascending: false }).limit(1),
   ]);
+  const finalWork = describeFinalWork(challenge?.generated_files || {}, ends?.[0]?.metadata?.files ?? null, subs?.[0] ?? null);
   const events = (recentEvents || []).reverse();
 
   let content: Record<string, any>;
@@ -242,6 +270,7 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
           allInsights || [],
           durationSeconds,
           tutorChats || [],
+          finalWork,
         ),
       }],
     });
@@ -251,6 +280,10 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
     const submission = events.filter(e => e.event_type === 'submission').at(-1);
     content.final_tests = submission?.metadata?.test_status ?? 'not_run';
     content.review_flags = submission?.metadata?.review_flags ?? [];
+    // How much of the rubric the overall score stands on (criteria with evidence, by weight).
+    const totalWeight = content.rubric_scores.reduce((t: number, r: any) => t + r.weight, 0);
+    const scoredWeight = content.rubric_scores.filter((r: any) => !r.insufficient_evidence).reduce((t: number, r: any) => t + r.weight, 0);
+    content.scored_weight_pct = totalWeight ? Math.round((scoredWeight / totalWeight) * 100) : 0;
   } catch (e) {
     console.error('[finalize] summary generation failed:', e);
     // Never a fake score: the dashboard shows "evaluation failed" instead of 0.0/10.

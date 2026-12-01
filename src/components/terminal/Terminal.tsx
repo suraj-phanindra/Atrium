@@ -78,7 +78,7 @@ export default function TerminalComponent({ sessionId }: TerminalProps) {
           const res = await fetch('/api/sandbox/input', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, data: batch }),
+            body: JSON.stringify({ session_id: sessionId, data: batch, cols: term.cols, rows: term.rows }),
           }).catch(() => null);
           // The server replaced the shell (restart or dead PTY): it starts at the wrong size, so
           // resend ours even though it hasn't changed on this side.

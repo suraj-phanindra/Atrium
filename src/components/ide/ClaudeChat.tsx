@@ -134,7 +134,7 @@ export default function ClaudeChat({ sessionId }: ClaudeChatProps) {
           <div className="flex flex-col items-center justify-center h-full text-center px-4">
             <Image src="/claude-logo.png" alt="Claude" width={32} height={32} className="opacity-40" />
             <p className="text-sm text-[#71717a]">
-              Ask Claude for help with debugging, understanding the codebase, or writing code.
+              Ask for hints: Claude explains errors and concepts, but won&rsquo;t write the solution for you.
             </p>
           </div>
         )}
