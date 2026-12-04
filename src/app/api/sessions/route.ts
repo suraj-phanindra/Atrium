@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { supabaseAdmin } from '@/lib/supabase/server';
 import { clampDuration } from '@/lib/session/duration';
 import { enforceDeadline } from '@/lib/session/finalize';
+import { enforceCurveball, curveballNotice } from '@/lib/session/curveball';
 import { PASSKEY_COOKIE, isUnlocked } from '@/lib/passkey';
 
 export async function GET(req: Request) {
@@ -23,6 +24,9 @@ export async function GET(req: Request) {
       data.status = 'completed';
       data.ended_at = new Date().toISOString();
     }
+    // Due and not yet fired (a restart lost the timer): fire it now. The candidate's status poll
+    // comes through here, so the notice shows on the next poll.
+    await enforceCurveball(data);
 
     // Candidates load this too. Without the interviewer passkey, return only what the candidate
     // page shows: no solution hints, expected bugs, rubric, resume or JD.
@@ -35,8 +39,11 @@ export async function GET(req: Request) {
         started_at: data.started_at,
         ended_at: data.ended_at,
         challenges: c ? { title: c.title, description: c.description } : null,
+        curveball: curveballNotice(data),
       });
     }
+    // A saved challenge's scorer and answer key stay server-side, even for the interviewer.
+    if (data.challenges) delete data.challenges.grading_files;
     return Response.json(data);
   }
 

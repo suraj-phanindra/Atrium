@@ -12,10 +12,26 @@ interface SessionHeaderProps {
   onEndSession?: () => void;
   onExportReport?: () => void;
   exportDisabled?: boolean;
+  curveball?: { title: string; at_minute: number; firedAt: string | null } | null;
+  onThrowCurveball?: () => Promise<void>;
+  spend?: { agent: { usd: number; budget: number } | null; app: { usd: number; budget: number } | null } | null;
 }
 
-export function SessionHeader({ title, candidateName, status, startedAt, endedAt, onEndSession, onExportReport, exportDisabled }: SessionHeaderProps) {
+export function SessionHeader({ title, candidateName, status, startedAt, endedAt, onEndSession, onExportReport, exportDisabled, curveball, onThrowCurveball, spend }: SessionHeaderProps) {
   const [elapsed, setElapsed] = useState(0);
+  // Two clicks to throw: it changes the candidate's task and can't be taken back.
+  const [cbState, setCbState] = useState<'idle' | 'confirm' | 'sending'>('idle');
+  const [cbError, setCbError] = useState<string | null>(null);
+  const clickCurveball = async () => {
+    if (cbState === 'idle') { setCbState('confirm'); setCbError(null); return; }
+    if (cbState !== 'confirm') return;
+    setCbState('sending');
+    try { await onThrowCurveball?.(); } catch (e: any) { setCbError(e.message); }
+    setCbState('idle');
+  };
+  const curveballAt = curveball?.firedAt && startedAt
+    ? Math.max(0, Math.floor((new Date(curveball.firedAt).getTime() - new Date(startedAt).getTime()) / 1000))
+    : null;
 
   useEffect(() => {
     if (!startedAt) return;
@@ -56,7 +72,20 @@ export function SessionHeader({ title, candidateName, status, startedAt, endedAt
             </span>
             {candidateName && <span>Candidate: @{candidateName}</span>}
             <span className="font-mono">{formatDuration(elapsed)}</span>
+            {curveball && curveballAt !== null && <span className="text-[#f59e0b]">Curveball thrown at {formatDuration(curveballAt)}</span>}
+            {curveball && curveballAt === null && status !== 'completed' && <span className="text-[#71717a]">Curveball due at {curveball.at_minute}:00</span>}
+            {spend?.agent && (
+              <span className="font-mono text-[#71717a]" title="Estimated cost of the candidate's coding agent calls, against the session budget">
+                Agent ${spend.agent.usd.toFixed(2)} / ${spend.agent.budget}
+              </span>
+            )}
+            {spend?.app && (
+              <span className="font-mono text-[#71717a]" title="Estimated cost of the model calls made by the candidate's own code">
+                App ${spend.app.usd.toFixed(2)}
+              </span>
+            )}
           </div>
+          {cbError && <div className="mt-1 text-xs text-[#f87171]">{cbError}</div>}
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -66,6 +95,17 @@ export function SessionHeader({ title, candidateName, status, startedAt, endedAt
           >
             Export Report
           </button>
+          {curveball && status === 'active' && curveballAt === null && (
+            <button
+              onClick={clickCurveball}
+              onBlur={() => cbState === 'confirm' && setCbState('idle')}
+              disabled={cbState === 'sending'}
+              title={curveball.title}
+              className="px-4 py-2 text-sm rounded-lg border border-[#f59e0b]/40 bg-[#f59e0b]/10 text-[#f59e0b] hover:bg-[#f59e0b]/20 transition-colors disabled:opacity-50"
+            >
+              {cbState === 'confirm' ? 'Click again to throw it now' : cbState === 'sending' ? 'Throwing...' : 'Throw curveball'}
+            </button>
+          )}
           {status !== 'completed' && (
             <button
               onClick={onEndSession}

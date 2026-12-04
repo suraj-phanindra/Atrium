@@ -4,7 +4,8 @@ import { PASSKEY_COOKIE, isUnlocked } from '@/lib/passkey';
 // Interviewer-only surfaces. Candidate pages and their sandbox/tutor APIs stay open:
 // candidates only get a session link, never the passkey.
 const PAGES = [/^\/interview\/setup(\/|$)/, /^\/sessions(\/|$)/, /^\/interview\/[^/]+\/dashboard(\/|$)/];
-const APIS = [/^\/api\/(chat|upload)(\/|$)/, /^\/api\/sessions\/[^/]+\/(end|feed|summary)(\/|$)/];
+// /api/llm is open here but checks its own per-session token.
+const APIS = [/^\/api\/(chat|upload|challenges)(\/|$)/, /^\/api\/sessions\/[^/]+\/(end|feed|summary|curveball)(\/|$)/];
 
 function isProtectedApi(req: NextRequest) {
   const { pathname, searchParams } = req.nextUrl;

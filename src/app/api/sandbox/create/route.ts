@@ -4,6 +4,8 @@ import { createInterviewSandbox } from '@/lib/e2b/sandbox';
 import { startActivityCapture } from '@/lib/e2b/monitor';
 import { startObserverLoop } from '@/lib/agents/observer';
 import { deadlineMs, isPastDeadline, DEADLINE_GRACE_MS } from '@/lib/session/duration';
+import { configOf, sandboxEnv, curveballDueMs } from '@/lib/challenge/config';
+import { newSessionToken } from '@/lib/llm/meter';
 
 type Capture = Awaited<ReturnType<typeof startActivityCapture>>;
 export interface SandboxInfo {
@@ -31,6 +33,20 @@ function scheduleDeadline(sessionId: string, deadline: number | null) {
   deadlineTimers.set(sessionId, t);
 }
 
+// The curveball fires on its own at its minute; a lost timer is covered by the check on polls.
+const curveballTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function scheduleCurveball(sessionId: string, due: number | null, alreadyFired: boolean) {
+  if (due === null || alreadyFired || curveballTimers.has(sessionId)) return;
+  const t = setTimeout(() => {
+    curveballTimers.delete(sessionId);
+    import('@/lib/session/curveball')
+      .then(m => m.fireCurveball(sessionId, 'auto'))
+      .catch(e => console.error('[sandbox] curveball failed:', e));
+  }, Math.max(0, due - Date.now()));
+  t.unref?.();
+  curveballTimers.set(sessionId, t);
+}
+
 const activeSandboxes = new Map<string, SandboxInfo>();
 // One reconnect per session at a time. Without this, requests arriving together after a restart
 // each start their own PTY, and every PTY echoes into the same terminal channel.
@@ -42,7 +58,7 @@ async function reconnectSandbox(sessionId: string, previous?: SandboxInfo, size?
   const supabase = supabaseAdmin();
   const { data: session } = await supabase
     .from('sessions')
-    .select('sandbox_id, status, started_at, duration_minutes')
+    .select('sandbox_id, status, started_at, duration_minutes, curveball_at, challenges(config)')
     .eq('id', sessionId)
     .single();
 
@@ -62,6 +78,7 @@ async function reconnectSandbox(sessionId: string, previous?: SandboxInfo, size?
     const info: SandboxInfo = { sandbox, capture, size: startSize, reconnected: !startSize, deadline: deadlineMs(session) };
     activeSandboxes.set(sessionId, info);
     scheduleDeadline(sessionId, info.deadline);
+    scheduleCurveball(sessionId, curveballDueMs(session), !!session.curveball_at);
     // After a restart the observer loop is gone too; start it again (idempotent).
     startObserverLoop(sessionId).catch(e => console.error('[sandbox] observer restart failed:', e));
     return info;
@@ -145,9 +162,21 @@ async function createSandbox(session_id: string): Promise<Response> {
       return Response.json({ error: 'No challenge associated with session' }, { status: 400 });
     }
 
+    // Metered model access (saved challenges like Kettleby): the sandbox gets a per-session token
+    // for Atrium's proxy, never a real key. The token only works while the session is active.
+    const cfg = configOf(challenge);
+    let envs: Record<string, string> | undefined;
+    if (cfg.models) {
+      const token = newSessionToken();
+      const { error: tokenError } = await supabase.from('sessions').update({ llm_token: token }).eq('id', session_id);
+      if (tokenError) throw new Error(`could not store the model token: ${tokenError.message}`);
+      envs = sandboxEnv(cfg, token);
+    }
     const { sandboxId, sandbox } = await createInterviewSandbox(
       challenge.generated_files,
-      challenge.description
+      challenge.description,
+      undefined,
+      { envs, agent: !!cfg.models?.agent },
     );
     created = sandbox;
 
@@ -168,6 +197,7 @@ async function createSandbox(session_id: string): Promise<Response> {
     const deadline = deadlineMs({ started_at: startedAt, duration_minutes: session.duration_minutes });
     activeSandboxes.set(session_id, { sandbox, capture, deadline });
     scheduleDeadline(session_id, deadline);
+    scheduleCurveball(session_id, curveballDueMs({ started_at: startedAt, challenges: challenge }), false);
     created = null;
 
     await supabase.from('events').insert({

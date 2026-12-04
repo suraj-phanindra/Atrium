@@ -31,11 +31,12 @@ export function snapshotDecision(rel: string, size: number): 'store' | 'pristine
 // What grading uses from the snapshot. The candidate's code always counts, and so do files they
 // added. A challenge file that isn't code (data the tests may compare against, config) and any
 // dependency manifest keep the challenge's version; changed ones are listed as not applied.
-export function forGrading(files: Record<string, string>, original: Record<string, string>) {
+// editable: challenge files the candidate is meant to change (a write-up, eval cases), which count.
+export function forGrading(files: Record<string, string>, original: Record<string, string>, editable: (path: string) => boolean = () => false) {
   const graded: Record<string, string> = {};
   const notApplied: string[] = [];
   for (const [path, text] of Object.entries(files)) {
-    const keepOriginal = MANIFEST.test(path) || (!SOURCE.test(path) && path in original);
+    const keepOriginal = !editable(path) && (MANIFEST.test(path) || (!SOURCE.test(path) && path in original));
     if (!keepOriginal) graded[path] = text;
     else if (original[path] !== text) notApplied.push(path);
   }

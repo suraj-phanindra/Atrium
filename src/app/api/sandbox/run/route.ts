@@ -3,6 +3,7 @@ import { getOrReconnectSandbox } from '../create/route';
 import { supabaseAdmin, sessionHasStatus } from '@/lib/supabase/server';
 import { exec, testStatusOf, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
 import { isTestFile } from '@/lib/e2b/testFiles';
+import { configOf } from '@/lib/challenge/config';
 
 // The program to run, if the challenge has one: a start/dev script, a conventional entry file, or
 // the only top-level source file. Never a test file (those are hidden in .atrium_tests), and
@@ -46,6 +47,7 @@ export async function POST(req: Request) {
 
     // Fetch challenge files (needed for both run command detection and test detection)
     let challengeFiles: Record<string, string> = {};
+    let configured: string | undefined;
     const { data: session } = await supabase
       .from('sessions')
       .select('challenge_id')
@@ -55,15 +57,16 @@ export async function POST(req: Request) {
     if (session?.challenge_id) {
       const { data: challenge } = await supabase
         .from('challenges')
-        .select('generated_files')
+        .select('generated_files, config')
         .eq('id', session.challenge_id)
         .single();
       challengeFiles = challenge?.generated_files || {};
+      configured = configOf(challenge).run_command;
     }
 
     // The command always comes from the challenge, never the request: a client-supplied command
     // would run outside the terminal and never be captured.
-    const runCommand = detectRunCommand(challengeFiles);
+    const runCommand = configured ? `cd /home/user/project && ${configured}` : detectRunCommand(challengeFiles);
 
     const sandboxInfo = await getOrReconnectSandbox(session_id);
     const sandbox = sandboxInfo?.sandbox as Sandbox | undefined;
@@ -72,7 +75,8 @@ export async function POST(req: Request) {
     }
 
     // A crashing program is a result to show the candidate, not a server error.
-    const result = runCommand ? await exec(sandbox, runCommand, 30000) : null;
+    // A configured command may call a model several times (Kettleby's samples), so it gets longer.
+    const result = runCommand ? await exec(sandbox, runCommand, configured ? 120_000 : 30_000) : null;
 
     // Run the tests if the challenge has them. A failing suite exits non-zero: that is "failed",
     // not a timeout, and never counts as passing.

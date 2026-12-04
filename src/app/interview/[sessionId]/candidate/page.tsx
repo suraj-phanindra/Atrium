@@ -51,6 +51,8 @@ export default function CandidatePage() {
   // Save/submit failures shown in the status bar; previously they failed silently.
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  // A mid-session change of requirements, once the team sends it.
+  const [curveball, setCurveball] = useState<{ at: string; title: string; message: string } | null>(null);
 
   // -- File operations --
 
@@ -322,7 +324,10 @@ export default function CandidatePage() {
     const statusPoll = setInterval(async () => {
       try {
         const res = await fetch(`/api/sessions?id=${sessionId}`);
-        if (res.ok && (await res.json()).status === 'completed') setSessionEnded(true);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.status === 'completed') setSessionEnded(true);
+        if (data.curveball) setCurveball(data.curveball);
       } catch { /* next poll retries */ }
     }, 5000);
 
@@ -521,6 +526,12 @@ export default function CandidatePage() {
           </div>
         </div>
       </header>
+
+      {curveball && !sessionEnded && (
+        <div role="alert" className="px-4 py-2 border-b border-[#f59e0b]/30 bg-[#f59e0b]/[0.08] text-xs text-[#f59e0b]">
+          <span className="font-semibold">Change from the team: {curveball.title}.</span> {curveball.message}
+        </div>
+      )}
 
       {/* IDE Layout */}
       <div className="flex-1 min-h-0">

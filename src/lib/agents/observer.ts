@@ -29,6 +29,7 @@ export async function runObserverCycle(ctx: ObserverContext) {
     .select('*')
     .eq('session_id', ctx.sessionId)
     .gt('id', ctx.lastProcessedEventId)
+    .neq('event_type', 'llm_call') // per-call spend rows; the terminal already shows the agent at work
     .order('id', { ascending: true })
     .limit(50);
 

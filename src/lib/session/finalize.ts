@@ -13,6 +13,9 @@ import { randomUUID } from 'node:crypto';
 import { exec, detectTestCommand, type TestStatus } from '@/lib/e2b/exec';
 import { normalizeSummary } from './score';
 import { isPastDeadline } from './duration';
+import { configOf, isEditable, PUBLIC_URL } from '@/lib/challenge/config';
+import { issueGradeToken } from '@/lib/llm/meter';
+import { kettlebyScore, type ChallengeScore } from './scorerReport';
 
 const anthropic = new Anthropic();
 
@@ -136,7 +139,8 @@ async function snapshotProject(sandbox: Sandbox): Promise<Snapshot> {
 // Grading never runs where the candidate worked: they have sudo there and can change the tests.
 // A fresh sandbox gets the challenge files as written, with the candidate's files on top.
 // The verdict comes from the runner's report at an unguessable path, not its exit code.
-async function gradeInFreshSandbox(challenge: any, graded: Record<string, string>) {
+async function gradeInFreshSandbox(challenge: any, graded: Record<string, string>, session: any): Promise<{ status: TestStatus; output: string; score?: ChallengeScore | null }> {
+  if (configOf(challenge).grading) return gradeWithScorer(challenge, graded, session);
   const original: Record<string, string> = challenge?.generated_files || {};
   const reportPath = `/tmp/atrium-report-${randomUUID()}`;
   const test = detectTestCommand(original, reportPath);
@@ -160,16 +164,57 @@ async function gradeInFreshSandbox(challenge: any, graded: Record<string, string
   }
 }
 
+// A saved challenge with its own scorer (Kettleby): the scorer and its answer key exist only here,
+// written last so nothing of the candidate's can replace them. The scorer reaches the model through
+// a one-time grading token. If the curveball fired, its files and scoring settings apply.
+async function gradeWithScorer(challenge: any, graded: Record<string, string>, session: any) {
+  const cfg = configOf(challenge);
+  const cb = session?.curveball_at ? cfg.curveball : undefined;
+  const files = { ...(challenge.generated_files || {}), ...graded, ...(cb?.files ?? {}), ...(challenge.grading_files || {}) };
+  const model = cfg.models?.app?.model ?? 'claude-haiku-5-5';
+  const envs = {
+    MODEL_BASE_URL: `${PUBLIC_URL}/api/llm/grade`,
+    MODEL_API_KEY: issueGradeToken(session.id, model),
+    MODEL_API_STYLE: 'anthropic',
+    MODEL_NAME: model,
+    ...(cb?.grade_env ?? {}),
+  };
+  const report = `/tmp/atrium-report-${randomUUID()}`;
+  const timeout = cfg.grading!.timeout_ms ?? 15 * 60_000;
+  let sb: Sandbox | null = null;
+  try {
+    ({ sandbox: sb } = await createInterviewSandbox(files, challenge.description || '', timeout + 5 * 60_000));
+    const r = await exec(sb, cfg.grading!.command.replaceAll('{report}', report), timeout, envs);
+    if (r.timedOut) return { status: 'timeout' as TestStatus, output: `The scorer timed out after ${Math.round(timeout / 60_000)} minutes.` };
+    const [run, md] = await Promise.all([
+      exec(sb, `sudo cat ${report}/run.json`, 10_000),
+      exec(sb, `sudo cat ${report}/run.md`, 10_000),
+    ]);
+    let score: ChallengeScore | null = null;
+    try { score = kettlebyScore(JSON.parse(run.stdout)); } catch { /* no report: not scored */ }
+    if (!score) {
+      return { status: 'not_run' as TestStatus, output: `The scorer produced no report.
+${r.stdout.slice(-3000)}
+${r.stderr.slice(-3000)}` };
+    }
+    return { status: 'scored' as TestStatus, output: md.stdout || r.stdout, score };
+  } finally {
+    await sb?.kill().catch(() => {});
+  }
+}
+
 async function gradeAndSummarize(sessionId: string, session: any, snapshot: Snapshot | null, endedBy: EndedBy) {
   const supabase = supabaseAdmin();
   const challenge = session.challenges;
   let status: TestStatus = 'not_run';
+  let score: ChallengeScore | null | undefined;
   let output = 'The final code could not be read from the sandbox, so the tests did not run.';
   const reviewFlags = snapshot ? tamperSignals(snapshot.files) : [];
   if (snapshot) {
-    const { graded, notApplied } = forGrading(snapshot.files, challenge?.generated_files || {});
+    const cfg = configOf(challenge);
+    const { graded, notApplied } = forGrading(snapshot.files, challenge?.generated_files || {}, p => isEditable(p, cfg));
     try {
-      ({ status, output } = await gradeInFreshSandbox(challenge, graded));
+      ({ status, output, score } = await gradeInFreshSandbox(challenge, graded, session));
     } catch (e) {
       console.error('[finalize] grading failed:', e);
       output = 'The grading sandbox failed, so the tests did not run.';
@@ -184,7 +229,10 @@ async function gradeAndSummarize(sessionId: string, session: any, snapshot: Snap
     session_id: sessionId,
     event_type: 'submission',
     raw_content: output.slice(-20000),
-    metadata: { test_status: status, ended_by: endedBy, graded_in: 'fresh_sandbox', not_copied: snapshot?.notCopied ?? [], review_flags: reviewFlags },
+    metadata: {
+      test_status: status, ended_by: endedBy, graded_in: 'fresh_sandbox', not_copied: snapshot?.notCopied ?? [], review_flags: reviewFlags,
+      ...(score ? { score } : {}), ...(session.curveball_at ? { curveball_applied: true } : {}),
+    },
   });
   if (error) console.error('[finalize] submission event insert failed:', error.message);
 
@@ -211,7 +259,12 @@ export async function retryEvaluation(sessionId: string, session: any) {
 function describeFinalWork(original: Record<string, string>, final: Record<string, string> | null, submission: any): string {
   const parts: string[] = [];
   const status = submission?.metadata?.test_status;
-  parts.push(status
+  const score: ChallengeScore | undefined = submission?.metadata?.score;
+  parts.push(score
+    ? `Automated score from the challenge's own scorer (fresh sandbox, hidden questions): ${score.points} of ${score.max}. ` +
+      score.parts.map(p => `${p.name}: ${p.points} of ${p.max}${p.detail ? ` (${p.detail})` : ''}`).join('; ') +
+      `. ${score.not_scored ?? ''}\n${String(submission.raw_content || '').slice(-3000)}`
+    : status
     ? `Final test result (graded in a fresh sandbox with the original tests): ${status}\n${String(submission.raw_content || '').slice(-3000)}`
     : 'Final test result: not recorded.');
   if (!final) {
@@ -230,6 +283,38 @@ function describeFinalWork(original: Record<string, string>, final: Record<strin
   return parts.join('\n\n');
 }
 
+function fmtClock(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+// Per lane and model: calls, tokens, estimated cost, and the effort levels used. Plus the agent's
+// calls in order (time, model, effort, cost), so the evaluation can judge fit per subtask.
+function summarizeSpend(calls: { timestamp: string; metadata: any }[], startedAt: string) {
+  if (!calls.length) return null;
+  const rows = new Map<string, { lane: string; model: string; calls: number; input: number; output: number; usd: number; efforts: Set<string> }>();
+  const totals: Record<string, number> = {};
+  for (const { metadata: m } of calls) {
+    const k = `${m.lane}|${m.model}`;
+    const r = rows.get(k) ?? { lane: m.lane, model: m.model, calls: 0, input: 0, output: 0, usd: 0, efforts: new Set<string>() };
+    r.calls += 1;
+    r.input += (m.input_tokens ?? 0) + (m.cache_read_input_tokens ?? 0) + (m.cache_creation_input_tokens ?? 0);
+    r.output += m.output_tokens ?? 0;
+    r.usd += Number(m.cost_usd) || 0;
+    if (m.effort) r.efforts.add(m.effort);
+    rows.set(k, r);
+    totals[m.lane] = (totals[m.lane] ?? 0) + (Number(m.cost_usd) || 0);
+  }
+  const lines = [...rows.values()].map(r =>
+    `${r.lane === 'agent' ? 'Coding agent' : "Candidate's app"} on ${r.model}: ${r.calls} calls, ${r.input} input / ${r.output} output tokens, $${r.usd.toFixed(2)}${r.efforts.size ? `, effort ${[...r.efforts].join('/')}` : ''}`);
+  const start = new Date(startedAt).getTime();
+  const agent = calls.filter(c => c.metadata.lane === 'agent').slice(-150).map(c =>
+    `${fmtClock(Math.max(0, Math.floor((new Date(c.timestamp).getTime() - start) / 1000)))} ${c.metadata.model}${c.metadata.effort ? ` ${c.metadata.effort}` : ''} $${(Number(c.metadata.cost_usd) || 0).toFixed(3)}`);
+  return {
+    text: lines.join('\n') + (agent.length ? `\nCoding agent calls in order (time, model, effort, cost):\n${agent.join('\n')}` : ''),
+    totals: Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, Math.round(v * 100) / 100])),
+  };
+}
+
 // Also used to retry a failed or lost evaluation (POST /api/sessions/[id]/summary).
 export async function writeSummary(sessionId: string, session: any, challenge: any, rubric: any) {
   const supabase = supabaseAdmin();
@@ -242,15 +327,27 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
   // Tutor exchanges, the final code and the grading result are fetched separately and in full: in
   // the 200 truncated entries, terminal output crowds them out and the 200-character cut drops
   // what matters (the tutor's reply, the test output).
-  const [{ data: recentEvents }, { data: allInsights }, { data: tutorChats }, { data: ends }, { data: subs }] = await Promise.all([
-    supabase.from('events').select('*').eq('session_id', sessionId).order('id', { ascending: false }).limit(200),
+  const [{ data: recentEvents }, { data: allInsights }, { data: tutorChats }, { data: ends }, { data: subs }, { data: llmCalls }, { data: curveballs }] = await Promise.all([
+    supabase.from('events').select('*').eq('session_id', sessionId).neq('event_type', 'llm_call').order('id', { ascending: false }).limit(200),
     supabase.from('insights').select('*').eq('session_id', sessionId).neq('insight_type', 'summary').order('id', { ascending: true }),
     supabase.from('events').select('raw_content').eq('session_id', sessionId)
       .eq('event_type', 'claude_code_event').eq('metadata->>source', 'claude_chat').order('id', { ascending: true }).limit(100),
     supabase.from('events').select('metadata').eq('session_id', sessionId).eq('event_type', 'session_end').order('id', { ascending: false }).limit(1),
     supabase.from('events').select('raw_content, metadata').eq('session_id', sessionId).eq('event_type', 'submission').order('id', { ascending: false }).limit(1),
+    // Metered model calls (saved challenges): summarized below rather than listed one by one.
+    supabase.from('events').select('timestamp, metadata').eq('session_id', sessionId).eq('event_type', 'llm_call').order('id', { ascending: true }).limit(5000),
+    supabase.from('events').select('timestamp, raw_content, metadata').eq('session_id', sessionId).eq('event_type', 'curveball').limit(1),
   ]);
-  const finalWork = describeFinalWork(challenge?.generated_files || {}, ends?.[0]?.metadata?.files ?? null, subs?.[0] ?? null);
+  const spend = summarizeSpend(llmCalls ?? [], session.started_at);
+  const cbEvent = curveballs?.[0];
+  const curveball = cbEvent
+    ? { at_seconds: Math.max(0, Math.floor((new Date(cbEvent.timestamp).getTime() - new Date(session.started_at).getTime()) / 1000)), by: cbEvent.metadata?.by, title: cbEvent.metadata?.title }
+    : null;
+  const finalWork = [
+    describeFinalWork(challenge?.generated_files || {}, ends?.[0]?.metadata?.files ?? null, subs?.[0] ?? null),
+    curveball && `Mid-session change (curveball) at ${fmtClock(curveball.at_seconds)}: ${cbEvent!.raw_content}\nJudge how the candidate noticed and adapted after this point, using the timeline above.`,
+    spend && `Model spend through Atrium's metered proxy (estimated cost):\n${spend.text}`,
+  ].filter(Boolean).join('\n\n');
   const events = (recentEvents || []).reverse();
 
   let content: Record<string, any>;
@@ -280,6 +377,9 @@ export async function writeSummary(sessionId: string, session: any, challenge: a
     const submission = events.filter(e => e.event_type === 'submission').at(-1);
     content.final_tests = submission?.metadata?.test_status ?? 'not_run';
     content.review_flags = submission?.metadata?.review_flags ?? [];
+    if (submission?.metadata?.score) content.challenge_score = submission.metadata.score;
+    if (curveball) content.curveball = curveball;
+    if (spend) content.spend = spend.totals;
     // How much of the rubric the overall score stands on (criteria with evidence, by weight).
     const totalWeight = content.rubric_scores.reduce((t: number, r: any) => t + r.weight, 0);
     const scoredWeight = content.rubric_scores.filter((r: any) => !r.insufficient_evidence).reduce((t: number, r: any) => t + r.weight, 0);

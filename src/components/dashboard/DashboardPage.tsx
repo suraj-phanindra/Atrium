@@ -48,6 +48,14 @@ export function DashboardPage({ session: initialSession }: DashboardPageProps) {
     if (!res?.ok) setRetrying(false);
   };
 
+  const throwCurveball = async () => {
+    const res = await fetch(`/api/sessions/${session.id}/curveball`, { method: 'POST' }).catch(() => null);
+    if (!res?.ok) {
+      const body = await res?.json().catch(() => null);
+      throw new Error(body?.error || 'Throwing the curveball failed. Try again.');
+    }
+  };
+
   const toggleFilter = (filter: string) => {
     setActiveFilters(prev =>
       prev.includes(filter)
@@ -129,6 +137,9 @@ export function DashboardPage({ session: initialSession }: DashboardPageProps) {
           onEndSession={handleEndSession}
           onExportReport={handleExportReport}
           exportDisabled={!summary || !!summary.content?.status}
+          curveball={session.curveball ? { ...session.curveball, firedAt: session.curveball_at ?? null } : null}
+          onThrowCurveball={throwCurveball}
+          spend={session.spend ?? null}
         />
         <StatsBar {...stats} />
         <FilterBar

@@ -33,6 +33,15 @@ const { graded, notApplied } = forGrading({
 assert.deepEqual(Object.keys(graded).sort(), ['data/extra.json', 'helper.py', 'main.py']);
 assert.deepEqual(notApplied.sort(), ['data/expected.json', 'requirements.txt']);
 assert.deepEqual(forGrading({ 'data/expected.json': '[5]' }, original).notApplied, []); // unchanged: no note
+// A saved challenge (Kettleby) names its deliverables: the write-up and eval cases count, while the
+// policy library (data the scorer reads) keeps the challenge's version.
+{
+  const orig = { 'kb/doc_001.md': 'policy', 'WRITEUP.md': '# Write-up', 'eval/eval_cases.json': '[]', 'src/assistant.py': 'x = 1' };
+  const editable = (p: string) => p === 'WRITEUP.md' || p.startsWith('eval/');
+  const r = forGrading({ 'kb/doc_001.md': 'edited policy', 'WRITEUP.md': '# Mine', 'eval/eval_cases.json': '[1]', 'src/assistant.py': 'x = 2' }, orig, editable);
+  assert.deepEqual(Object.keys(r.graded).sort(), ['WRITEUP.md', 'eval/eval_cases.json', 'src/assistant.py']);
+  assert.deepEqual(r.notApplied, ['kb/doc_001.md']);
+}
 // Tampering needs code that ordinary solutions don't contain; flag it for review.
 assert.deepEqual(tamperSignals({
   'main.py': 'import os\nos._exit(0)',

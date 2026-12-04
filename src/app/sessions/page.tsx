@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { Plus, Clock, Users, ArrowRight, Home } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { SavedChallenges } from '@/components/sessions/SavedChallenges';
 
 interface Session {
   id: string;
@@ -86,6 +87,7 @@ export default function SessionsPage() {
       </nav>
 
       <div className="max-w-4xl mx-auto px-6 py-8">
+        <SavedChallenges onCreated={s => setSessions(prev => [s, ...prev])} />
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-xl font-semibold text-[#fafafa]">Sessions</h1>
           <span className="text-xs text-[#71717a]">{sessions.length} total</span>

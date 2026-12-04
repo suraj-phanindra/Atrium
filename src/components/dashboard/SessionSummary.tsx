@@ -82,7 +82,21 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
             {content.hiring_signal?.replace(/_/g, ' ')}
           </div>
         </div>
-        {content.final_tests && (
+        {content.challenge_score && (
+          <div>
+            <span className="text-[11px] uppercase tracking-wide text-[#71717a]">Auto Score</span>
+            <div className="text-3xl font-bold text-[#fafafa] font-mono">
+              {content.challenge_score.points}<span className="text-lg text-[#71717a]">/{content.challenge_score.max}</span>
+            </div>
+            {content.challenge_score.parts?.map((part: any) => (
+              <div key={part.name} className="text-[10px] text-[#a1a1aa]" title={part.detail}>
+                {part.name}: {part.points}/{part.max}
+              </div>
+            ))}
+            {content.challenge_score.not_scored && <div className="text-[10px] text-[#71717a] max-w-[260px]">{content.challenge_score.not_scored}</div>}
+          </div>
+        )}
+        {content.final_tests && content.final_tests !== 'scored' && (
           <div>
             <span className="text-[11px] uppercase tracking-wide text-[#71717a]">Final Tests</span>
             <div className={`mt-1 text-sm font-medium ${FINAL_TESTS[content.final_tests]?.color ?? 'text-[#a1a1aa]'}`}>
@@ -97,6 +111,25 @@ export function SessionSummary({ summary, onRetry }: SessionSummaryProps) {
       {content.review_flags?.length > 0 && (
         <div role="alert" className="mb-6 rounded-lg border border-[#fb923c]/30 bg-[#fb923c]/[0.06] px-4 py-3 text-xs text-[#fb923c]">
           Review the final code before trusting the test result. Patterns that can interfere with the test runner appear in: {content.review_flags.join('; ')}
+        </div>
+      )}
+
+      {(content.curveball || content.spend) && (
+        <div className="mb-4 flex gap-6 text-xs text-[#a1a1aa]">
+          {content.curveball && (
+            <span>
+              <span className="text-[#f59e0b]">Curveball</span> at {Math.floor(content.curveball.at_seconds / 60)}:{String(content.curveball.at_seconds % 60).padStart(2, '0')}
+              {content.curveball.by === 'interviewer' ? ' (thrown by the interviewer)' : ' (automatic)'}
+            </span>
+          )}
+          {content.spend && (
+            <span title="Estimated cost of metered model calls">
+              Model spend:
+              {content.spend.agent !== undefined && ` coding agent $${content.spend.agent.toFixed(2)}`}
+              {content.spend.agent !== undefined && content.spend.app !== undefined && ','}
+              {content.spend.app !== undefined && ` candidate's app $${content.spend.app.toFixed(2)}`}
+            </span>
+          )}
         </div>
       )}
 

@@ -20,7 +20,7 @@ export function useSessionInsights(sessionId: string) {
       const res = await fetch(`/api/sessions/${sessionId}/feed?insights_after=${i}&events_after=${e}`);
       if (!res.ok) return;
       const data = await res.json();
-      setSessionPatch(data.session);
+      setSessionPatch({ ...data.session, spend: data.spend ?? null });
       if (data.insights.length) {
         cursor.current.insights = data.insights[data.insights.length - 1].id;
         setInsights(prev => [...prev, ...data.insights]);

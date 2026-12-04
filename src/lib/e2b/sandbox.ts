@@ -1,15 +1,26 @@
 import { Sandbox } from 'e2b';
 
-// No AI tooling and no API keys inside the sandbox: candidates get the hint-only tutor panel,
-// which runs server-side. (The sandbox has internet and sudo, so a candidate could still install
-// a tool with their own key; that shows up in the terminal log.)
+// No API keys inside the sandbox. By default there is no AI tooling either: candidates get the
+// hint-only tutor panel, which runs server-side. A saved challenge can turn on Claude Code (opts.agent),
+// which reaches the model through Atrium's metered proxy with a per-session token in opts.envs.
+// (The sandbox has internet and sudo, so a candidate could still install a tool with their own
+// key; that shows up in the terminal log.)
 export async function createInterviewSandbox(
   challengeFiles: Record<string, string>,
   challengeReadme: string,
   timeoutMs = 60 * 60 * 1000, // E2B caps this account at 1 hour anyway
+  opts: { envs?: Record<string, string>; agent?: boolean } = {},
 ): Promise<{ sandboxId: string; sandbox: Sandbox }> {
-  const sandbox = await Sandbox.create('base', { timeoutMs });
+  const sandbox = await Sandbox.create('base', { timeoutMs, envs: opts.envs });
   try {
+    if (opts.agent) {
+      await sandbox.commands.run('npm install -g @anthropic-ai/claude-code', { timeoutMs: 180_000 });
+      // Skip the first-run theme picker and the folder-trust prompt for the project.
+      await sandbox.files.write('/home/user/.claude.json', JSON.stringify({
+        hasCompletedOnboarding: true,
+        projects: { '/home/user/project': { hasTrustDialogAccepted: true } },
+      }));
+    }
     // Create project directory and write challenge files
     await sandbox.commands.run('mkdir -p /home/user/project');
     for (const [path, content] of Object.entries(challengeFiles)) {

@@ -10,9 +10,9 @@ export interface ExecResult {
 // e2b's commands.run() throws on any non-zero exit. A crashing program or a failing test suite is
 // a result, not an error, so keep its output and exit code. Only a timeout is reported as one;
 // anything else (sandbox gone, network) still throws.
-export async function exec(sandbox: Sandbox, cmd: string, timeoutMs: number): Promise<ExecResult> {
+export async function exec(sandbox: Sandbox, cmd: string, timeoutMs: number, envs?: Record<string, string>): Promise<ExecResult> {
   try {
-    const r = await sandbox.commands.run(cmd, { timeoutMs });
+    const r = await sandbox.commands.run(cmd, { timeoutMs, envs });
     return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, timedOut: false };
   } catch (e) {
     if (e instanceof CommandExitError) {
@@ -23,7 +23,8 @@ export async function exec(sandbox: Sandbox, cmd: string, timeoutMs: number): Pr
   }
 }
 
-export type TestStatus = 'passed' | 'failed' | 'timeout' | 'not_run';
+// 'scored': graded by the challenge's own scorer (points, not pass/fail).
+export type TestStatus = 'passed' | 'failed' | 'timeout' | 'not_run' | 'scored';
 
 export function testStatusOf(r: ExecResult | null): TestStatus {
   if (!r) return 'not_run';
